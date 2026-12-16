@@ -1,9 +1,11 @@
 import json
 
+import httpx
 from sqlalchemy import func, select
 
 from app.api.webhooks_razorpay import process_event
-from app.models import Invoice, Payment, PaymentLink
+from app.main import app
+from app.models import AuditLog, Invoice, Payment, PaymentLink, ProcessedWebhookEvent
 from app.models.db import session_scope
 from app.services.webhook_verify import sign_webhook_body, verify_webhook_signature
 
@@ -120,3 +122,177 @@ async def test_unmatched_payment_queued_and_refund_reverses(first_open_invoice):
 
     unmatched = await process_event(_captured("evt_u", "pay_u", 50000, {"business_id": "biz_demo"}))
     assert unmatched["status"] == "unapplied_payment"
+
+
+# --- Review item 1c anti-regression tests: webhook route + dedupe ---
+
+def _client():
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
+
+
+async def _post_webhook(raw: bytes, signature: str, header_event_id: str | None = None):
+    headers = {"X-Razorpay-Signature": signature, "content-type": "application/json"}
+    if header_event_id:
+        headers["x-razorpay-event-id"] = header_event_id
+    async with _client() as client:
+        return await client.post("/webhooks/razorpay", content=raw, headers=headers)
+
+
+async def test_route_verifies_raw_body_and_forged_signature_400_no_mutation(first_open_invoice):
+    inv = first_open_invoice
+    notes = {
+        "business_id": "biz_demo",
+        "shop_id": inv["shop_id"],
+        "invoice_ids": json.dumps([inv["id"]]),
+    }
+    event = _captured("evt_route_raw", "pay_route_raw", inv["amount_paise"], notes)
+    # Pretty-printed raw body: signature must cover these exact bytes, not re-dumped JSON.
+    raw = json.dumps(event, indent=2).encode("utf-8")
+    sig = sign_webhook_body(raw, "whsec_test")
+
+    forged = await _post_webhook(raw, "0" * 64, header_event_id="evt_route_forged")
+    assert forged.status_code == 400
+    async with session_scope() as s:
+        payments = (
+            await s.execute(
+                select(func.count()).select_from(Payment).where(
+                    Payment.razorpay_payment_id == "pay_route_raw"
+                )
+            )
+        ).scalar_one()
+        inv_status = (
+            await s.execute(select(Invoice.status).where(Invoice.id == inv["id"]))
+        ).scalar_one()
+    assert payments == 0
+    assert inv_status == "open"
+
+    # Re-serializing with different whitespace and signing the original must fail.
+    reserialized = json.dumps(event).encode("utf-8")
+    mismatch = await _post_webhook(reserialized, sig, header_event_id="evt_route_mismatch")
+    assert mismatch.status_code == 400
+
+    ok = await _post_webhook(raw, sig, header_event_id="hdr_route_raw")
+    assert ok.status_code == 200
+    async with session_scope() as s:
+        inv_status = (
+            await s.execute(select(Invoice.status).where(Invoice.id == inv["id"]))
+        ).scalar_one()
+        row = (
+            await s.execute(
+                select(ProcessedWebhookEvent).where(
+                    ProcessedWebhookEvent.header_event_id == "hdr_route_raw"
+                )
+            )
+        ).scalar_one()
+        received = (
+            await s.execute(
+                select(AuditLog).where(AuditLog.action == "webhook.received")
+            )
+        ).scalar_one()
+    assert inv_status == "paid"
+    assert row.event_id == "evt_route_raw"
+    assert row.header_event_id == "hdr_route_raw"
+    assert received.details_json["body_event_id"] == "evt_route_raw"
+    assert received.details_json["header_event_id"] == "hdr_route_raw"
+
+
+async def test_route_duplicate_x_razorpay_event_id_is_noop(first_open_invoice):
+    inv = first_open_invoice
+    notes = {
+        "business_id": "biz_demo",
+        "shop_id": inv["shop_id"],
+        "invoice_ids": json.dumps([inv["id"]]),
+    }
+    event = _captured("evt_dup_body", "pay_dup", inv["amount_paise"], notes)
+    raw = json.dumps(event).encode("utf-8")
+    sig = sign_webhook_body(raw, "whsec_test")
+
+    r1 = await _post_webhook(raw, sig, header_event_id="evt_dup_header")
+    r2 = await _post_webhook(raw, sig, header_event_id="evt_dup_header")
+    # Same header with a different body event.id must still be deduped by header.
+    event_other = _captured("evt_dup_body_2", "pay_dup_other", inv["amount_paise"], notes)
+    raw_other = json.dumps(event_other).encode("utf-8")
+    r3 = await _post_webhook(
+        raw_other, sign_webhook_body(raw_other, "whsec_test"), "evt_dup_header"
+    )
+    assert r1.status_code == r2.status_code == r3.status_code == 200
+    async with session_scope() as s:
+        processed = (
+            await s.execute(select(func.count()).select_from(ProcessedWebhookEvent))
+        ).scalar_one()
+        payments = (
+            await s.execute(
+                select(func.count()).select_from(Payment).where(
+                    Payment.razorpay_payment_id.in_(["pay_dup", "pay_dup_other"])
+                )
+            )
+        ).scalar_one()
+        captured_logs = (
+            await s.execute(
+                select(func.count()).select_from(AuditLog).where(
+                    AuditLog.action == "payment.captured"
+                )
+            )
+        ).scalar_one()
+    assert processed == 1
+    assert payments == 1
+    assert captured_logs == 1
+
+
+async def test_payment_failed_does_not_settle(first_open_invoice):
+    inv = first_open_invoice
+    notes = {
+        "business_id": "biz_demo",
+        "shop_id": inv["shop_id"],
+        "invoice_ids": json.dumps([inv["id"]]),
+    }
+    event = {
+        "id": "evt_fail_body",
+        "event": "payment.failed",
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": "pay_failed",
+                    "amount": inv["amount_paise"],
+                    "status": "failed",
+                    "notes": notes,
+                }
+            }
+        },
+    }
+    raw = json.dumps(event).encode("utf-8")
+    res = await _post_webhook(
+        raw, sign_webhook_body(raw, "whsec_test"), header_event_id="evt_fail_header"
+    )
+    assert res.status_code == 200
+    async with session_scope() as s:
+        inv_status = (
+            await s.execute(select(Invoice.status).where(Invoice.id == inv["id"]))
+        ).scalar_one()
+        payments = (
+            await s.execute(
+                select(func.count()).select_from(Payment).where(
+                    Payment.razorpay_payment_id == "pay_failed"
+                )
+            )
+        ).scalar_one()
+        failed_logs = (
+            await s.execute(
+                select(func.count()).select_from(AuditLog).where(
+                    AuditLog.action == "payment.failed"
+                )
+            )
+        ).scalar_one()
+        processed = (
+            await s.execute(
+                select(ProcessedWebhookEvent).where(
+                    ProcessedWebhookEvent.header_event_id == "evt_fail_header"
+                )
+            )
+        ).scalar_one()
+    assert inv_status == "open"
+    assert payments == 0
+    assert failed_logs == 1
+    assert processed.event_id == "evt_fail_body"
