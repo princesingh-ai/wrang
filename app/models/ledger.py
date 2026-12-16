@@ -86,3 +86,17 @@ class Consent(Base):
     channel: Mapped[str] = mapped_column(String(32), default="telegram")
     opted_in: Mapped[bool] = mapped_column(Boolean, default=True)
     updated_at: Mapped[DateTime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class PaymentLink(Base):
+    __tablename__ = "payment_links"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    business_id: Mapped[str] = mapped_column(ForeignKey("businesses.id"), index=True)
+    shop_id: Mapped[str] = mapped_column(ForeignKey("shops.id"), index=True)
+    invoice_ids_json: Mapped[list] = mapped_column(JSON, default=list)
+    amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    razorpay_link_id: Mapped[str] = mapped_column(String(128), index=True)
+    url: Mapped[str] = mapped_column(String(512), nullable=False)
+    campaign_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[DateTime] = mapped_column(DateTime, default=utcnow, nullable=False)
