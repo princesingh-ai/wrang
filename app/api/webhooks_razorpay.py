@@ -91,9 +91,12 @@ def _extract_event(event: dict[str, Any]) -> dict[str, Any]:
     return {"name": name, "payment_id": None}
 
 
-async def process_event(event: dict[str, Any]) -> dict:
+async def process_event(
+    event: dict[str, Any], header_event_id: str | None = None
+) -> dict:
     settings = get_settings()
     event_id = str(event.get("id") or "")
+    header_event_id = header_event_id or None
     parsed = _extract_event(event)
     name = parsed["name"]
     payment_id = str(parsed.get("payment_id") or "")
@@ -101,7 +104,9 @@ async def process_event(event: dict[str, Any]) -> dict:
         return {"ok": False, "error": "missing event id or payment id"}
 
     async with session_scope() as s:
-        if not await claim_webhook_event(s, event_id, payment_id):
+        if not await claim_webhook_event(
+            s, event_id, payment_id, header_event_id=header_event_id
+        ):
             return {"ok": True, "idempotent": True}
         await log_audit(
             s,
@@ -111,7 +116,11 @@ async def process_event(event: dict[str, Any]) -> dict:
             actor_id=event_id,
             entity_type="payment",
             entity_id=payment_id,
-            details={"event": name},
+            details={
+                "event": name,
+                "body_event_id": event_id,
+                "header_event_id": header_event_id,
+            },
         )
 
     if name == "payment.failed":
@@ -438,7 +447,8 @@ async def razorpay_webhook(request: Request, background: BackgroundTasks) -> JSO
         event = json.loads(raw)
     except json.JSONDecodeError:
         return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
-    background.add_task(process_event, event)
+    header_event_id = request.headers.get("x-razorpay-event-id") or None
+    background.add_task(process_event, event, header_event_id)
     return JSONResponse({"ok": True})
 
 
@@ -496,5 +506,5 @@ async def simulate_razorpay(payload: dict[str, Any]) -> JSONResponse:
         }
     raw = json.dumps(event, separators=(",", ":")).encode("utf-8")
     signature = sign_webhook_body(raw, settings.razorpay_webhook_secret)
-    result = await process_event(event)
+    result = await process_event(event, header_event_id=event_id)
     return JSONResponse({"ok": True, "event": event, "signature": signature, "result": result})

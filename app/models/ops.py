@@ -36,7 +36,11 @@ class AuditLog(Base):
 class ProcessedWebhookEvent(Base):
     __tablename__ = "processed_webhook_events"
 
-    # Idempotency is by (event.id, payment.id); composite PK keeps both replay-safe.
+    # Primary dedupe key is the x-razorpay-event-id request header (UNIQUE).
+    # (event_id, payment_id) remains the secondary composite key.
+    header_event_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, unique=True
+    )
     event_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     payment_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     provider: Mapped[str] = mapped_column(String(24), default="razorpay")
