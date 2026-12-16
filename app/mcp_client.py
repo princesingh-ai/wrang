@@ -1,0 +1,139 @@
+"""MCP client for Wrang tool servers. Core code talks to tools only through this."""
+
+import json
+import os
+import sys
+from contextlib import AsyncExitStack
+from pathlib import Path
+from typing import Any
+
+from mcp import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
+ROOT = Path(__file__).resolve().parent.parent
+
+SERVERS: dict[str, str] = {
+    "ledger": "mcp_servers.ledger.server",
+    "campaigns": "mcp_servers.campaigns.server",
+    "payments": "mcp_servers.payments.server",
+    "messaging": "mcp_servers.messaging.server",
+}
+
+ALLOWED_TOOLS: dict[str, set[str]] = {
+    "ledger": {"find_shop", "get_outstanding", "get_shop_score", "get_business_summary"},
+    "campaigns": {
+        "plan_collection_campaign",
+        "draft_campaign",
+        "send_campaign",
+        "get_campaign_status",
+    },
+    "payments": {
+        "create_payment_link",
+        "record_payment_claim",
+        "get_payment_status",
+        "get_unverified_claims",
+        "allocate_payment",
+        "mark_payment_reversed",
+    },
+    "messaging": {"send_outbound"},
+}
+
+TOOL_CATALOG: dict[str, str] = {
+    "find_shop": "ledger.find_shop(query)",
+    "get_outstanding": "ledger.get_outstanding(shop_id?, min_days_overdue?, limit?)",
+    "get_shop_score": "ledger.get_shop_score(shop_id)",
+    "get_business_summary": "ledger.get_business_summary()",
+    "plan_collection_campaign": ("campaigns.plan_collection_campaign(target_amount, segment?)"),
+    "draft_campaign": "campaigns.draft_campaign(shop_ids[], terms)",
+    "send_campaign": "campaigns.send_campaign(campaign_id)",
+    "get_campaign_status": "campaigns.get_campaign_status(campaign_id)",
+    "create_payment_link": "payments.create_payment_link(invoice_ids[], amount, expire_days?)",
+    "record_payment_claim": "payments.record_payment_claim(shop_id, invoice_id, amount, ...)",
+    "get_payment_status": "payments.get_payment_status(invoice_id)",
+    "get_unverified_claims": "payments.get_unverified_claims()",
+    "allocate_payment": "payments.allocate_payment(payment_id, invoice_ids[])",
+    "mark_payment_reversed": "payments.mark_payment_reversed(payment_id, reason)",
+}
+
+
+class MCPClient:
+    def __init__(
+        self,
+        business_id: str,
+        database_url: str | None = None,
+        extra_env: dict[str, str] | None = None,
+    ) -> None:
+        self.business_id = business_id
+        self.database_url = database_url
+        self.extra_env = extra_env or {}
+        self._stack: AsyncExitStack | None = None
+        self._sessions: dict[str, ClientSession] = {}
+
+    async def __aenter__(self) -> "MCPClient":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        if self._stack is not None:
+            await self._stack.aclose()
+        self._stack = None
+        self._sessions.clear()
+
+    async def _session(self, server: str) -> ClientSession:
+        if server in self._sessions:
+            return self._sessions[server]
+        if self._stack is None:
+            self._stack = AsyncExitStack()
+            await self._stack.__aenter__()
+        env = dict(os.environ)
+        env.update(self.extra_env)
+        env["WRANG_BUSINESS_ID"] = self.business_id
+        env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+        if self.database_url:
+            env["DATABASE_URL"] = self.database_url
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", SERVERS[server]],
+            env=env,
+            cwd=str(ROOT),
+        )
+        read, write = await self._stack.enter_async_context(stdio_client(params))
+        session = await self._stack.enter_async_context(ClientSession(read, write))
+        await session.initialize()
+        self._sessions[server] = session
+        return session
+
+    async def call(self, server: str, tool: str, args: dict | None = None) -> dict:
+        if tool not in ALLOWED_TOOLS.get(server, set()):
+            return {"ok": False, "error": f"unknown tool {server}.{tool}"}
+        try:
+            session = await self._session(server)
+            result = await session.call_tool(tool, args or {})
+            return _extract_result(result)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"tool call failed: {exc}"}
+
+
+def _extract_result(result: Any) -> dict:
+    structured = getattr(result, "structured_content", None)
+    if structured is None:
+        structured = getattr(result, "structuredContent", None)
+    if isinstance(structured, dict):
+        # MCP 2.x wraps non-object or generic results under {"result": ...} when needed.
+        if "ok" in structured:
+            return structured
+        if isinstance(structured.get("result"), dict):
+            return structured["result"]
+    content = getattr(result, "content", None) or []
+    for item in content:
+        text = getattr(item, "text", None)
+        if text:
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                return {"ok": False, "error": text}
+    return {"ok": False, "error": "empty tool result"}
