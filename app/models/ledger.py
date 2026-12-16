@@ -17,6 +17,7 @@ class Shop(Base):
     language_pref: Mapped[str] = mapped_column(String(16), default="hinglish")
     responsiveness: Mapped[float] = mapped_column(Float, default=0.5)
     telegram_chat_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    collection_paused: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[DateTime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 

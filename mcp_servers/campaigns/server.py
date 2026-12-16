@@ -1,15 +1,18 @@
 """Campaigns MCP server — plan, draft, send (approval-gated), status."""
 
+import json
 from decimal import ROUND_HALF_UP, Decimal
 
 from mcp.server.mcpserver import MCPServer
 from sqlalchemy import select
 
 from app.core.approval_gate import check_sendable, expires_at_for
-from app.models import Campaign, CampaignTarget, Payment, Shop
+from app.llm.campaign_drafter import draft_with_p4
+from app.llm.sarvam import SarvamClient
+from app.models import Campaign, CampaignTarget, Interaction, Payment, PaymentLink, Shop
 from app.models.base import utcnow
 from app.models.db import session_scope
-from mcp_servers.campaigns.drafter import build_message
+from app.services.razorpay_client import RazorpayClient
 from mcp_servers.common.db import audit
 from mcp_servers.common.dispatch import deliver
 from mcp_servers.common.envelope import err, ok
@@ -48,7 +51,7 @@ async def plan_collection_campaign(target_amount: float, segment: str | None = N
             candidates = []
             for shop in shops:
                 out = outs.get(shop.id, 0)
-                if out <= 0:
+                if out <= 0 or shop.collection_paused:
                     continue
                 score = await compute_shop_score(s, shop)
                 label = score["label"]
@@ -135,6 +138,8 @@ async def draft_campaign(shop_ids: list[str], terms: dict) -> dict:
             for sid in shop_ids:
                 shop = shops[sid]
                 inv_rows = [r for r in balances if r["invoice"].shop_id == sid]
+                if shop.collection_paused:
+                    return err(f"shop {shop.name} is paused for collections")
                 original = sum(r["outstanding_paise"] for r in inv_rows)
                 if original <= 0:
                     return err(f"shop {shop.name} has no outstanding")
@@ -159,14 +164,39 @@ async def draft_campaign(shop_ids: list[str], terms: dict) -> dict:
 
             drafts = []
             target_total = 0
+            llm = SarvamClient()
             for shop, inv_rows, original in shop_data:
                 sid = shop.id
                 discount = _discount_paise(original, pct) if ttype == "discount" else 0
                 payable = original - discount
+                invoice_ids = [r["invoice"].id for r in inv_rows if r["outstanding_paise"] > 0]
                 invoice_nos = [
                     r["invoice"].invoice_no for r in inv_rows if r["outstanding_paise"] > 0
                 ]
-                message = build_message(
+                link = await RazorpayClient().create_payment_link(
+                    amount_paise=payable,
+                    notes={
+                        "business_id": bid,
+                        "shop_id": sid,
+                        "invoice_ids": json.dumps(invoice_ids),
+                        "campaign_id": campaign.id,
+                    },
+                    expire_days=deadline_days,
+                    description=f"{biz_name} payment for {shop.name}",
+                )
+                s.add(
+                    PaymentLink(
+                        business_id=bid,
+                        shop_id=sid,
+                        invoice_ids_json=invoice_ids,
+                        amount_paise=payable,
+                        razorpay_link_id=link["id"],
+                        url=link["short_url"],
+                        campaign_id=campaign.id,
+                    )
+                )
+                message, p4_meta = await draft_with_p4(
+                    llm,
                     business_name=biz_name,
                     shop_name=shop.name,
                     language_pref=shop.language_pref,
@@ -175,12 +205,25 @@ async def draft_campaign(shop_ids: list[str], terms: dict) -> dict:
                     discount_paise=discount,
                     payable_paise=payable,
                     deadline_days=deadline_days,
-                    link=None,
+                    link=link["short_url"],
+                )
+                s.add(
+                    Interaction(
+                        business_id=bid,
+                        shop_id=sid,
+                        channel="system",
+                        direction="internal",
+                        role="system",
+                        text="campaign_draft",
+                        meta_json={"campaign_id": campaign.id, "llm": p4_meta},
+                    )
                 )
                 math_paise = {
                     "original_paise": original,
                     "discount_paise": discount,
                     "payable_paise": payable,
+                    "payment_link": link["short_url"],
+                    "link_id": link["id"],
                 }
                 s.add(
                     CampaignTarget(

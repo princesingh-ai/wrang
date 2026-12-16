@@ -308,6 +308,19 @@ async def handle_customer_message(
             campaign_id = await _update_target(
                 s, shop_id, "disputed", dispute_note=classifier.get("note") or intent
             )
+            shop_row = (
+                await s.execute(select(Shop).where(Shop.id == shop_id))
+            ).scalar_one_or_none()
+            if shop_row is not None:
+                shop_row.collection_paused = True
+                await log_audit(
+                    s,
+                    bid,
+                    "shop.collection_paused",
+                    actor_type="shop",
+                    actor_id=shop_id,
+                    details={"reason": "dispute"},
+                )
             if inv is not None:
                 inv.status = "disputed"
                 await log_audit(

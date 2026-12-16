@@ -1,11 +1,30 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from app.api.webhooks_razorpay import router as razorpay_router
 from app.api.webhooks_telegram import router as telegram_router
 from app.config import get_settings
+from app.core.scheduler import create_scheduler
+from app.mcp_client import MCPClient
 
 settings = get_settings()
-app = FastAPI(title="Wrang", version="0.1.0")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with MCPClient(settings.business_id) as mcp:
+        scheduler = create_scheduler(mcp, settings)
+        scheduler.start()
+        app.state.mcp = mcp
+        app.state.scheduler = scheduler
+        try:
+            yield
+        finally:
+            scheduler.shutdown(wait=False)
+
+
+app = FastAPI(title="Wrang", version="0.1.0", lifespan=lifespan)
 app.include_router(telegram_router)
 app.include_router(razorpay_router)
 
