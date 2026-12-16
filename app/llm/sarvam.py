@@ -45,7 +45,7 @@ class SarvamClient:
         messages: list[dict],
         *,
         temperature: float = 0.2,
-        max_tokens: int = 800,
+        max_tokens: int = 4096,
         attempts: int = 3,
     ) -> str:
         if not self.settings.sarvam_api_key:

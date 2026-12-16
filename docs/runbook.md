@@ -3,7 +3,7 @@
 ## 1. One-time setup
 
 1. Fill `.env` locally (never commit it):
-   - `SARVAM_API_KEY`, `SARVAM_MODEL=sarvam-m`.
+   - `SARVAM_API_KEY`, `SARVAM_MODEL=sarvam-105b`.
    - `TELEGRAM_OWNER_BOT_TOKEN`, `TELEGRAM_CUSTOMER_BOT_TOKEN`,
      `TELEGRAM_WEBHOOK_SECRET` (random string).
    - `OWNER_TELEGRAM_IDS` (comma-separated numeric Telegram user ids).

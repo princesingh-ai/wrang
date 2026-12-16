@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://wrang:wrang@localhost:5432/wrang"
 
     sarvam_api_key: str = ""
-    sarvam_model: str = "sarvam-m"
+    sarvam_model: str = "sarvam-105b"
     sarvam_base_url: str = "https://api.sarvam.ai"
 
     telegram_owner_bot_token: str = ""
