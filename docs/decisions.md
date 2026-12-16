@@ -140,12 +140,9 @@ Rules:
 
 ### New shop definition
 
-> "New shop" = fewer than 5 invoices total OR no paid payment history. Seeded data intentionally triggers this for 2 shops so the agent's "naya shop hai, track record nahi hai" path is exercised.
+"New shop" = fewer than 5 invoices total AND no paid payment history. Seeded data intentionally triggers this for 2 shops so the agent's "naya shop hai, track record nahi hai" path is exercised.
 
-Note: the fixed seed has 50 invoices across 15 shops, so 13 active shops cannot each have
-5+ invoices and still retain paid history; the code therefore evaluates `new` as fewer
-than 5 invoices total AND no paid history, which triggers for exactly the 2 seeded new
-shops. Revisit if the invoice-count constraint changes.
+Rationale: "new" = insufficient signal in either direction; a shop with 3 paid invoices has a valid score even with small sample, a shop with 20 unpaid invoices has a valid Risky score even with zero payments.
 
 ## Seed data breakdown
 
