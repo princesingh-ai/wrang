@@ -10,6 +10,8 @@ from typing import Any
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
+from app.config import get_settings
+
 ROOT = Path(__file__).resolve().parent.parent
 
 SERVERS: dict[str, str] = {
@@ -87,12 +89,32 @@ class MCPClient:
         if self._stack is None:
             self._stack = AsyncExitStack()
             await self._stack.__aenter__()
+        settings = get_settings()
         env = dict(os.environ)
+        env.update(
+            {
+                "ENV": settings.env,
+                "PRODUCT_NAME": settings.product_name,
+                "DATABASE_URL": self.database_url or settings.database_url,
+                "BUSINESS_ID": self.business_id,
+                "WRANG_BUSINESS_ID": self.business_id,
+                "BUSINESS_NAME": settings.business_name,
+                "SARVAM_API_KEY": settings.sarvam_api_key,
+                "SARVAM_MODEL": settings.sarvam_model,
+                "SARVAM_BASE_URL": settings.sarvam_base_url,
+                "TELEGRAM_OWNER_BOT_TOKEN": settings.telegram_owner_bot_token,
+                "TELEGRAM_CUSTOMER_BOT_TOKEN": settings.telegram_customer_bot_token,
+                "TELEGRAM_WEBHOOK_SECRET": settings.telegram_webhook_secret,
+                "OWNER_TELEGRAM_IDS": ",".join(str(x) for x in settings.owner_telegram_ids),
+                "RAZORPAY_KEY_ID": settings.razorpay_key_id,
+                "RAZORPAY_KEY_SECRET": settings.razorpay_key_secret,
+                "RAZORPAY_WEBHOOK_SECRET": settings.razorpay_webhook_secret,
+                "RAZORPAY_TEST_MODE": str(settings.razorpay_test_mode).lower(),
+                "DAILY_SUMMARY_HOUR_IST": str(settings.daily_summary_hour_ist),
+                "PYTHONPATH": str(ROOT) + os.pathsep + env.get("PYTHONPATH", ""),
+            }
+        )
         env.update(self.extra_env)
-        env["WRANG_BUSINESS_ID"] = self.business_id
-        env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
-        if self.database_url:
-            env["DATABASE_URL"] = self.database_url
         params = StdioServerParameters(
             command=sys.executable,
             args=["-m", SERVERS[server]],
