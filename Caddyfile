@@ -1,0 +1,4 @@
+# Dev reverse proxy for webhook tunnels. Set DOMAIN to a public hostname in prod.
+:80 {
+    reverse_proxy app:8000
+}

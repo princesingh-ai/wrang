@@ -1,0 +1,181 @@
+"""Ledger MCP server — deterministic read tools over shops and invoices."""
+
+from datetime import date
+
+from mcp.server.mcpserver import MCPServer
+from sqlalchemy import func, select
+
+from app.models import Payment, Shop
+from app.models.db import session_scope
+from mcp_servers.common.db import audit
+from mcp_servers.common.envelope import err, ok
+from mcp_servers.common.ledger_calc import (
+    compute_shop_score,
+    fuzzy_shops,
+    invoice_balances,
+    shop_outstanding_map,
+)
+from mcp_servers.common.money import to_rupees
+from mcp_servers.common.scope import business_id
+
+mcp = MCPServer("wrang-ledger")
+
+
+@mcp.tool()
+async def find_shop(query: str) -> dict:
+    """Find shops by fuzzy name match."""
+    try:
+        async with session_scope() as s:
+            shops = await fuzzy_shops(s, business_id(), query)
+            outs = await shop_outstanding_map(s, business_id())
+            matches = []
+            for shop in shops[:10]:
+                score = await compute_shop_score(s, shop)
+                matches.append(
+                    {
+                        "shop_id": shop.id,
+                        "name": shop.name,
+                        "score_label": score["label"],
+                        "outstanding": to_rupees(outs.get(shop.id, 0)),
+                    }
+                )
+            await audit(s, "tool.find_shop", details={"query": query, "matches": len(matches)})
+            return ok(matches=matches)
+    except Exception as exc:  # noqa: BLE001
+        return err(f"find_shop failed: {exc}")
+
+
+@mcp.tool()
+async def get_outstanding(
+    shop_id: str | None = None,
+    min_days_overdue: int = 0,
+    limit: int = 50,
+) -> dict:
+    """Outstanding invoices with aging buckets, all computed from verified payments."""
+    try:
+        async with session_scope() as s:
+            bid = business_id()
+            rows = await invoice_balances(s, bid, shop_id=shop_id)
+            shop_names = dict(
+                (await s.execute(select(Shop.id, Shop.name).where(Shop.business_id == bid))).all()
+            )
+            today = date.today()
+            items = []
+            total_paise = 0
+            buckets = {"0-15": 0, "16-30": 0, "31-60": 0, "60+": 0}
+            for row in rows:
+                inv = row["invoice"]
+                outstanding = row["outstanding_paise"]
+                if outstanding <= 0:
+                    continue
+                days_overdue = max(0, (today - inv.due_date).days)
+                if days_overdue < min_days_overdue:
+                    continue
+                total_paise += outstanding
+                key = (
+                    "0-15"
+                    if days_overdue <= 15
+                    else "16-30"
+                    if days_overdue <= 30
+                    else "31-60"
+                    if days_overdue <= 60
+                    else "60+"
+                )
+                buckets[key] += outstanding
+                items.append(
+                    {
+                        "shop_id": inv.shop_id,
+                        "shop_name": shop_names.get(inv.shop_id, ""),
+                        "invoice_no": inv.invoice_no,
+                        "amount": to_rupees(outstanding),
+                        "due_date": inv.due_date.isoformat(),
+                        "days_overdue": days_overdue,
+                    }
+                )
+            items.sort(key=lambda x: (-x["days_overdue"], x["invoice_no"]))
+            count = len(items)
+            items = items[: max(0, int(limit))]
+            await audit(s, "tool.get_outstanding", details={"shop_id": shop_id, "count": count})
+            return ok(
+                total=to_rupees(total_paise),
+                count=count,
+                buckets={k: to_rupees(v) for k, v in buckets.items()},
+                items=items,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return err(f"get_outstanding failed: {exc}")
+
+
+@mcp.tool()
+async def get_shop_score(shop_id: str) -> dict:
+    """Deterministic trust score and components for one shop."""
+    try:
+        async with session_scope() as s:
+            shop = (
+                await s.execute(
+                    select(Shop).where(Shop.id == shop_id, Shop.business_id == business_id())
+                )
+            ).scalar_one_or_none()
+            if shop is None:
+                return err("shop not found")
+            score = await compute_shop_score(s, shop)
+            await audit(
+                s, "tool.get_shop_score", entity_id=shop_id, details={"score": score["score"]}
+            )
+            return ok(**score)
+    except Exception as exc:  # noqa: BLE001
+        return err(f"get_shop_score failed: {exc}")
+
+
+@mcp.tool()
+async def get_business_summary() -> dict:
+    """Business-wide outstanding, top overdue shops, and recovered this month."""
+    try:
+        async with session_scope() as s:
+            bid = business_id()
+            rows = await invoice_balances(s, bid)
+            today = date.today()
+            shops = list(
+                (await s.execute(select(Shop).where(Shop.business_id == bid))).scalars().all()
+            )
+            shop_map = {sh.id: sh for sh in shops}
+            per_shop: dict[str, int] = {}
+            total_paise = 0
+            count = 0
+            for row in rows:
+                inv = row["invoice"]
+                out = row["outstanding_paise"]
+                if out <= 0:
+                    continue
+                total_paise += out
+                count += 1
+                per_shop[inv.shop_id] = per_shop.get(inv.shop_id, 0) + out
+            ordered = sorted(per_shop.items(), key=lambda kv: (-kv[1], shop_map[kv[0]].name))[:5]
+            top = [
+                {"shop_id": sid, "name": shop_map[sid].name, "outstanding": to_rupees(amt)}
+                for sid, amt in ordered
+                if sid in shop_map
+            ]
+            month_start = date(today.year, today.month, 1)
+            recovered = (
+                await s.execute(
+                    select(func.coalesce(func.sum(Payment.amount_paise), 0)).where(
+                        Payment.business_id == bid,
+                        Payment.status == "captured",
+                        Payment.created_at >= month_start,
+                    )
+                )
+            ).scalar_one()
+            await audit(s, "tool.get_business_summary", details={"count": count})
+            return ok(
+                total_outstanding=to_rupees(int(total_paise)),
+                count=count,
+                top_overdue_shops=top,
+                recovered_this_month=to_rupees(int(recovered)),
+            )
+    except Exception as exc:  # noqa: BLE001
+        return err(f"get_business_summary failed: {exc}")
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")

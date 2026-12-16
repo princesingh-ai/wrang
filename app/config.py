@@ -1,0 +1,48 @@
+from functools import lru_cache
+from typing import Annotated
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env", extra="ignore", case_sensitive=False, env_ignore_empty=True
+    )
+
+    env: str = "dev"
+    product_name: str = "Wrang"
+    database_url: str = "postgresql+asyncpg://wrang:wrang@localhost:5432/wrang"
+
+    sarvam_api_key: str = ""
+    sarvam_model: str = "sarvam-105b"
+    sarvam_base_url: str = "https://api.sarvam.ai"
+
+    telegram_owner_bot_token: str = ""
+    telegram_customer_bot_token: str = ""
+    telegram_webhook_secret: str = "dev-webhook-secret"
+    owner_telegram_ids: Annotated[list[int], NoDecode] = []
+
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    razorpay_webhook_secret: str = ""
+    razorpay_test_mode: bool = True
+
+    business_id: str = "biz_demo"
+    business_name: str = "Sharma Wholesale"
+    daily_summary_hour_ist: int = 9
+
+    @field_validator("owner_telegram_ids", mode="before")
+    @classmethod
+    def _split_ids(cls, v: object) -> object:
+        if isinstance(v, str):
+            return [int(x) for x in v.replace(" ", "").split(",") if x]
+        return v
+
+    def is_owner(self, telegram_id: int | str) -> bool:
+        return int(telegram_id) in self.owner_telegram_ids
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

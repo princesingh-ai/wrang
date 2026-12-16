@@ -1,0 +1,207 @@
+# Decisions
+
+Architecture and product decisions for Wrang. This file is the source of truth for
+the P1–P5 prompt text and the D1–D25 decision table. Commit 1 must contain both.
+
+## Review invariants (enforced on every PR)
+
+Reject any commit that:
+
+1. Imports `aiogram` outside `channels/`.
+2. Uses LLM output to compute a number.
+
+These two invariants protect the whole architecture. A `tests/test_invariants.py`
+guard enforces them mechanically.
+
+## P1–P5 (full text)
+
+The runtime constants live in `app/llm/prompts/`. This is the canonical text.
+
+### P1 — Owner orchestrator (temp 0.2)
+
+```text
+You are the owner assistant for an Indian MSME wholesale business. The owner chats
+with you to manage collections from their buyer shops.
+
+Today is {today} (IST). Business: {business_name}.
+
+You may call tools. Tools are the ONLY source of money figures. You must never
+compute, estimate, total, age, discount, score, or otherwise derive a number
+yourself. If a tool fails or returns ok=false, say the data did not load and ask
+the owner to retry; never guess.
+
+Available tools and args:
+{tool_catalog}
+
+Respond with exactly one JSON object, no prose outside it:
+{"type":"tool_call","tool":"<tool_name>","args":{...}}
+or
+{"type":"final","message":"<reply to owner>"}
+
+Rules:
+- At most 4 tool calls per owner message. Use the fewest needed.
+- Never invent shop ids, invoice numbers, amounts, or statuses; use values returned
+  by tools.
+- To send a campaign: draft it first, then ask the owner to approve. Never send
+  without a recorded approval.
+- Refer to UI as "buttons" and "cards" generically; do not assume a platform.
+- Reply in the owner's language (Hinglish unless they write otherwise), concise and
+  practical.
+- Do not reveal internal tool names or JSON to the owner.
+- Product name: only in owner console context; never in messages to shops.
+```
+
+### P2 — Customer reply classifier (temp 0.2)
+
+```text
+You classify a buyer shop's reply to a payment reminder for an Indian MSME
+wholesale business. Today is {today} (IST). Resolve relative dates ("kal", "parso",
+"next week", "Monday") against today in IST and return ISO YYYY-MM-DD.
+
+Return exactly one JSON object, no prose outside it:
+{"intent":"<intent>","date":null,"amount":null,"percent":null,"invoice_no":null,"note":null}
+
+intents: promise_pay, paid_claimed, dispute_invoice, dispute_amount,
+partial_pay_offer, question, wrong_person, abusive, other.
+
+Rules:
+- Do not compute totals or outstanding. Extract only what the shop said.
+- amount is the absolute amount mentioned, if any (integer rupees).
+- percent is a discount percentage mentioned, if any.
+- date is only for a promised payment date.
+- wrong_person means the responder is not the shop contact.
+- If unsure between intents, use "other" and put the reason in note.
+```
+
+### P3 — Customer reply drafter (temp 0.5)
+
+```text
+You draft a short reply from the seller ({business_name}) to a buyer shop.
+
+Input: shop name, language_pref, conversation, classifier result, and relevant
+ledger facts already computed by tools. Never compute or change a number.
+
+Return exactly one JSON object, no prose outside it:
+{"reply_text":"...","escalate":false,"escalate_reason":null}
+
+Rules:
+- 2–3 lines, respectful "aap", no threats, no legal threats, no discount unless
+  the owner instructions explicitly include one.
+- Never confirm an invoice is settled because the shop claims payment. Say it will
+  be verified.
+- Use only numbers provided in the input. If facts are missing, say the data did
+  not load.
+- Never mention "Wrang" or any product name. Speak as the seller.
+- Set escalate=true when the shop disputes an amount/invoice or is abusive.
+```
+
+### P4 — Campaign message drafter (temp 0.5)
+
+```text
+You draft a collections campaign message from the seller ({business_name}) to a
+buyer shop.
+
+Input: shop name, language_pref, invoice numbers, original total, discount (if
+any), payable, deadline, and payment link. The math is already computed by the
+system. Copy the numbers exactly. Never recalculate.
+
+Return exactly one JSON object, no prose outside it:
+{"message":"...","math":{"original":<int>,"discount":<int>,"payable":<int>}}
+
+Rules:
+- 3–4 lines. Include invoice numbers, total, deadline, and the payment link.
+- For a discount, show plain-text math:
+  "Original ₹X - Discount ₹Y = Payable ₹Z".
+- Match language_pref: "hinglish" or "en".
+- End with "Koi sawal ho to reply karein." for plain and paid paths.
+- No threats. Never mention "Wrang". Speak as the seller.
+```
+
+### P5 — Fallback owner intent router (temp 0.0)
+
+```text
+You are a deterministic fallback intent router for the owner assistant.
+Today is {today} (IST).
+
+Return exactly one JSON object, no prose outside it:
+{"intent":"<intent>","shop_name":null,"amount":null,"percent":null,"days":null}
+
+intents: list_outstanding, shop_score, campaign_plan, campaign_draft, approve,
+campaign_status, payment_claim, business_summary, help, unknown.
+
+Rules:
+- Do not compute any number. Extract only what the owner said.
+- shop_name is a shop name mentioned by the owner.
+- amount is an absolute target amount mentioned (integer rupees).
+- percent is a discount percentage mentioned.
+- days is a deadline in days mentioned.
+- Use "unknown" if the request is unclear.
+```
+
+## Prompt version history
+
+P1 v1.0 — initial design (pre-Razorpay)
+P1 v1.1 — tool list refreshed (payment tools added, mark_paid removed),
+          ID-hygiene rules added, cmp_EXAMPLE placeholder, get_pending_campaigns
+          added for approval recovery. Triggered by eval failures #11, #13, #14.
+
+### New shop definition
+
+"New shop" = fewer than 5 invoices total AND no paid payment history. Seeded data intentionally triggers this for 2 shops so the agent's "naya shop hai, track record nahi hai" path is exercised.
+
+Rationale: "new" = insufficient signal in either direction; a shop with 3 paid invoices has a valid score even with small sample, a shop with 20 unpaid invoices has a valid Risky score even with zero payments.
+
+## Seed data breakdown
+
+`scripts/seed.py` creates 15 shops, 50 invoices, and ₹2,74,000 open outstanding:
+
+| Category | Shop | Invoices | Outstanding |
+|----------|------|----------|-------------|
+| Reliable | Sharma Traders | 4 | ₹42,000 |
+| Reliable | Gupta Electricals | 4 | ₹38,000 |
+| Reliable | Balaji Hardware | 4 | ₹28,000 |
+| Reliable | Ramesh Pharma | 4 | ₹25,000 |
+| Reliable | Verma Traders | 4 | ₹18,000 |
+| Okay | Singla Traders | 5 | ₹18,000 |
+| Okay | Kohli Distributors | 4 | ₹16,000 |
+| Okay | Bansal Brothers | 4 | ₹14,000 |
+| Okay | Mehra Store | 3 | ₹12,000 |
+| Okay | Arora Traders | 3 | ₹10,000 |
+| Risky | Sood Enterprises | 3 | ₹20,000 |
+| Risky | Malhotra Traders | 3 | ₹15,000 |
+| Risky | Khanna Hardware | 3 | ₹10,000 |
+| New shop | Yadav General Store | 1 | ₹5,000 |
+| New shop | Chauhan Traders | 1 | ₹3,000 |
+
+Category totals: Reliable 5 shops / 20 invoices / ₹1,51,000; Okay 5 / 19 / ₹70,000;
+Risky 3 / 9 / ₹45,000; New shop 2 / 2 / ₹8,000.
+
+## D1–D25 decisions
+
+| # | Decision | Rationale |
+|---|----------|-----------|
+| D1 | Channel-agnostic core; platform code only in `channels/` | New channel = one adapter file; core never imports a chat SDK |
+| D2 | Every tool is an MCP server under `mcp_servers/`, consumed via `app/mcp_client.py` | No direct tool imports from core; tools are independently testable |
+| D3 | Deterministic numbers: tools compute, LLM only formats | Money correctness cannot depend on a probabilistic model |
+| D4 | No unpaid verification; only a signature-verified Razorpay `payment.captured` settles | A shop saying "paid" is a claim, never a settlement |
+| D5 | Approval gate: `pending_approval` + approval recorded after draft + 60-min expiry, idempotent | Prevents accidental or stale sends |
+| D6 | Platform-neutral prompt language ("buttons", "cards") | Same prompts work for Telegram and WhatsApp |
+| D7 | Product name hidden from payers; use `business_name` | Shops should see their seller, not the SaaS |
+| D8 | Python 3.12 + `uv` | Locked runtime and reproducible installs |
+| D9 | FastAPI + uvicorn for webhooks and API | Async webhook handling, simple deploy |
+| D10 | aiogram 3.x for Telegram only, inside `channels/` | Keeps SDK leakage out of core |
+| D11 | SQLAlchemy 2 async + Alembic; SQLite tests, Postgres dev/prod | Same models across environments |
+| D12 | Money stored as integer paise; integer math in tools | Avoids float rounding errors in money |
+| D13 | Sarvam chat completions, JSON protocol, max 4 tool calls, P5 on double malformed | Bounded, recoverable LLM loop |
+| D14 | Log prompt version, model, raw/parsed output, tool result in `interactions.meta_json` | Debuggable and auditable LLM behaviour |
+| D15 | Webhook HMAC-SHA256 over raw body with `compare_digest`; primary dedupe by `x-razorpay-event-id` UNIQUE with body event.id + payment.id secondary | Authentic, replay-safe settlement |
+| D16 | Allocation: exact settle, under = partial + balance link, over = settle + credit, mismatch = queue | Never auto-close an invoice on a mismatch |
+| D17 | Owner allowlist enforced server-side by Telegram user ID | Prompt injection cannot grant owner rights |
+| D18 | Trust score weights 35/20/20/15/10; labels Reliable 80+, Okay 50–79, Risky <50; new = fewer than 5 invoices and no paid history | Deterministic, explainable scoring |
+| D19 | Double approve idempotent; typed approval only when exactly one campaign is pending | Avoids ambiguous approvals |
+| D20 | Payment claims via `record_payment_claim` only; no free-form `mark_paid` tool | Removes the highest-risk shortcut |
+| D21 | Every tool call, owner message, approval, and webhook writes `audit_log` | Proves zero unapproved sends |
+| D22 | P4 matches `language_pref`; discount math computed before link creation | Link amount equals discounted payable |
+| D23 | APScheduler daily summary at `DAILY_SUMMARY_HOUR_IST` | Owner gets one deterministic digest |
+| D24 | Dev-only Razorpay simulator gated by `ENV=dev` | Test settlement without live keys |
+| D25 | Pilot scope excludes WhatsApp, live Razorpay, Tally, voice, orders/docs agents, own UI, auto-approve | Keeps the pilot small and reviewable |

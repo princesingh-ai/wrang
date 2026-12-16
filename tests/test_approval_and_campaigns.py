@@ -1,0 +1,104 @@
+from datetime import timedelta
+
+from sqlalchemy import select
+
+from app.core.approval_gate import record_approval
+from app.models import Campaign, CampaignTarget
+from app.models.base import utcnow
+from app.models.db import session_scope
+
+
+async def test_draft_has_tool_math_and_send_requires_approval(mcp_client):
+    async with mcp_client() as mcp:
+        found = await mcp.call("ledger", "find_shop", {"query": "Sharma Traders"})
+        shop_id = found["matches"][0]["shop_id"]
+        draft = await mcp.call(
+            "campaigns",
+            "draft_campaign",
+            {
+                "shop_ids": [shop_id],
+                "terms": {"type": "discount", "discount_pct": 5, "deadline_days": 5},
+            },
+        )
+        assert draft["ok"] and draft["status"] == "pending_approval"
+        math = draft["drafts"][0]["math"]
+        assert math == {"original": 42000, "discount": 2100, "payable": 39900}
+        cid = draft["campaign_id"]
+
+        rejected = await mcp.call("campaigns", "send_campaign", {"campaign_id": cid})
+        assert rejected["ok"] is False
+        assert "not approved" in rejected["error"]
+
+        approved = await mcp.call("app", "nope", {})
+        assert approved["ok"] is False
+
+        async with session_scope() as s:
+            res = await record_approval(s, "biz_demo", cid, "12345")
+        assert res["ok"] and res["idempotent"] is False
+        async with session_scope() as s:
+            res2 = await record_approval(s, "biz_demo", cid, "12345")
+        assert res2["ok"] and res2["idempotent"] is True
+
+        sent = await mcp.call("campaigns", "send_campaign", {"campaign_id": cid})
+        assert sent["ok"], sent
+        assert sent["sent_count"] == 1 and sent["failed"] == 0
+
+        status = await mcp.call("campaigns", "get_campaign_status", {"campaign_id": cid})
+        assert status["ok"] and status["target"] == 39900
+
+        async with session_scope() as s:
+            camp = (await s.execute(select(Campaign).where(Campaign.id == cid))).scalar_one()
+            target = (
+                await s.execute(select(CampaignTarget).where(CampaignTarget.campaign_id == cid))
+            ).scalar_one()
+            assert camp.status == "sent"
+            assert "Sharma Wholesale" in target.message
+            assert "Wrang" not in target.message
+            assert "rzp.io" in target.message
+
+
+async def test_approval_expires_after_60_minutes(mcp_client):
+    async with mcp_client() as mcp:
+        found = await mcp.call("ledger", "find_shop", {"query": "Gupta Electricals"})
+        shop_id = found["matches"][0]["shop_id"]
+        draft = await mcp.call(
+            "campaigns",
+            "draft_campaign",
+            {"shop_ids": [shop_id], "terms": {"type": "plain"}},
+        )
+        cid = draft["campaign_id"]
+        async with session_scope() as s:
+            res = await record_approval(
+                s, "biz_demo", cid, "12345", now=utcnow() + timedelta(minutes=61)
+            )
+        assert res["ok"] is False and "expired" in res["error"]
+        async with session_scope() as s:
+            camp = (await s.execute(select(Campaign).where(Campaign.id == cid))).scalar_one()
+            assert camp.status == "expired"
+
+
+async def test_pending_campaigns_and_send_validation(mcp_client):
+    async with mcp_client() as mcp:
+        found = await mcp.call("ledger", "find_shop", {"query": "Sharma Traders"})
+        shop_id = found["matches"][0]["shop_id"]
+        draft = await mcp.call(
+            "campaigns",
+            "draft_campaign",
+            {"shop_ids": [shop_id], "terms": {"type": "plain"}},
+        )
+        assert draft["ok"]
+        cid = draft["campaign_id"]
+
+        pending = await mcp.call("campaigns", "get_pending_campaigns", {})
+        assert pending["ok"]
+        row = next(c for c in pending["campaigns"] if c["campaign_id"] == cid)
+        assert row["shop_names"] == ["Sharma Traders"]
+        assert row["target_amount"] == 42000
+        assert row["created_at"] and row["expires_at"]
+
+        bad = await mcp.call("campaigns", "send_campaign", {"campaign_id": "cmp_7"})
+        assert bad == {
+            "ok": False,
+            "error": "campaign_id not found or not pending approval. "
+            "Call get_pending_campaigns.",
+        }

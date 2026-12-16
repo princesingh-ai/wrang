@@ -1,0 +1,76 @@
+"""Sarvam chat-completions client with retry and tolerant JSON parsing."""
+
+import asyncio
+import json
+import re
+
+import httpx
+
+from app.config import Settings, get_settings
+
+
+class SarvamError(RuntimeError):
+    pass
+
+
+def parse_json(text: str) -> dict | None:
+    """Parse the first JSON object from an LLM response; tolerate code fences."""
+    if not text:
+        return None
+    cleaned = text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        value = json.loads(cleaned)
+        return value if isinstance(value, dict) else None
+    except json.JSONDecodeError:
+        pass
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        value = json.loads(cleaned[start : end + 1])
+        return value if isinstance(value, dict) else None
+    except json.JSONDecodeError:
+        return None
+
+
+class SarvamClient:
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or get_settings()
+
+    async def complete(
+        self,
+        messages: list[dict],
+        *,
+        temperature: float = 0.2,
+        max_tokens: int = 4096,
+        attempts: int = 3,
+    ) -> str:
+        if not self.settings.sarvam_api_key:
+            raise SarvamError("SARVAM_API_KEY is not configured")
+        payload = {
+            "model": self.settings.sarvam_model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        url = self.settings.sarvam_base_url.rstrip("/") + "/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {self.settings.sarvam_api_key}"}
+        last_error: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                async with httpx.AsyncClient(timeout=30) as client:
+                    resp = await client.post(url, json=payload, headers=headers)
+                if resp.status_code >= 500 or resp.status_code == 429:
+                    raise SarvamError(f"sarvam transient {resp.status_code}")
+                if resp.status_code >= 400:
+                    raise SarvamError(f"sarvam error {resp.status_code}: {resp.text[:200]}")
+                data = resp.json()
+                return data["choices"][0]["message"]["content"]
+            except (httpx.HTTPError, SarvamError, KeyError, IndexError) as exc:
+                last_error = exc
+                if attempt < attempts - 1:
+                    await asyncio.sleep(0.5 * (2**attempt))
+        raise SarvamError(f"sarvam failed after {attempts} attempts: {last_error}")
