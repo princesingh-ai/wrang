@@ -75,3 +75,30 @@ async def test_approval_expires_after_60_minutes(mcp_client):
         async with session_scope() as s:
             camp = (await s.execute(select(Campaign).where(Campaign.id == cid))).scalar_one()
             assert camp.status == "expired"
+
+
+async def test_pending_campaigns_and_send_validation(mcp_client):
+    async with mcp_client() as mcp:
+        found = await mcp.call("ledger", "find_shop", {"query": "Sharma Traders"})
+        shop_id = found["matches"][0]["shop_id"]
+        draft = await mcp.call(
+            "campaigns",
+            "draft_campaign",
+            {"shop_ids": [shop_id], "terms": {"type": "plain"}},
+        )
+        assert draft["ok"]
+        cid = draft["campaign_id"]
+
+        pending = await mcp.call("campaigns", "get_pending_campaigns", {})
+        assert pending["ok"]
+        row = next(c for c in pending["campaigns"] if c["campaign_id"] == cid)
+        assert row["shop_names"] == ["Sharma Traders"]
+        assert row["target_amount"] == 42000
+        assert row["created_at"] and row["expires_at"]
+
+        bad = await mcp.call("campaigns", "send_campaign", {"campaign_id": "cmp_7"})
+        assert bad == {
+            "ok": False,
+            "error": "campaign_id not found or not pending approval. "
+            "Call get_pending_campaigns.",
+        }

@@ -23,14 +23,19 @@ from app.models.db import session_scope
 
 
 def test_restored_prompts_and_versions():
+    assert P1_PROMPT_VERSION == "v1.1"
     assert {
-        P1_PROMPT_VERSION,
         P2_PROMPT_VERSION,
         P3_PROMPT_VERSION,
         P4_PROMPT_VERSION,
         P5_PROMPT_VERSION,
     } == {"v1.0"}
     assert "Collection Operator" in P1_OWNER_PROMPT
+    assert "get_unverified_claims" in P1_OWNER_PROMPT
+    assert "get_pending_campaigns" in P1_OWNER_PROMPT
+    assert "mark_paid{" not in P1_OWNER_PROMPT
+    assert "cmp_EXAMPLE" in P1_OWNER_PROMPT and "cmp_7" in P1_OWNER_PROMPT
+    assert '"campaign_id":"cmp_7"' not in P1_OWNER_PROMPT
     assert "promise_date" in P2_CLASSIFIER_PROMPT
     assert "UPI link" in P3_DRAFTER_PROMPT
     assert "WhatsApp utility-template style" in P4_CAMPAIGN_PROMPT
@@ -72,7 +77,11 @@ async def test_double_malformed_falls_back_to_p5():
     )
     assert res.fallback_used is True
     assert "100" in res.message
-    assert all(m["prompt_version"] == "v1.0" for m in res.meta if "prompt" in m)
+    assert all(
+        m["prompt_version"] == ("v1.1" if m["prompt"] == "P1" else "v1.0")
+        for m in res.meta
+        if "prompt" in m
+    )
 
 
 class QueueLLM:

@@ -28,6 +28,7 @@ ALLOWED_TOOLS: dict[str, set[str]] = {
         "draft_campaign",
         "send_campaign",
         "get_campaign_status",
+        "get_pending_campaigns",
     },
     "payments": {
         "create_payment_link",
@@ -49,6 +50,7 @@ TOOL_CATALOG: dict[str, str] = {
     "draft_campaign": "campaigns.draft_campaign(shop_ids[], terms)",
     "send_campaign": "campaigns.send_campaign(campaign_id)",
     "get_campaign_status": "campaigns.get_campaign_status(campaign_id)",
+    "get_pending_campaigns": "campaigns.get_pending_campaigns()",
     "create_payment_link": "payments.create_payment_link(invoice_ids[], amount, expire_days?)",
     "record_payment_claim": "payments.record_payment_claim(shop_id, invoice_id, amount, ...)",
     "get_payment_status": "payments.get_payment_status(invoice_id)",

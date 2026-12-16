@@ -1,5 +1,5 @@
-from app.llm.prompts.p1_owner import P1_OWNER_PROMPT
-from app.llm.prompts.p1_owner import PROMPT_VERSION as P1_PROMPT_VERSION
+from app.llm.prompts.p1_owner_v1_1 import P1_OWNER_PROMPT
+from app.llm.prompts.p1_owner_v1_1 import PROMPT_VERSION as P1_PROMPT_VERSION
 from app.llm.prompts.p2_classifier import P2_CLASSIFIER_PROMPT
 from app.llm.prompts.p2_classifier import PROMPT_VERSION as P2_PROMPT_VERSION
 from app.llm.prompts.p3_drafter import P3_DRAFTER_PROMPT
@@ -10,7 +10,7 @@ from app.llm.prompts.p5_fallback import P5_FALLBACK_PROMPT
 from app.llm.prompts.p5_fallback import PROMPT_VERSION as P5_PROMPT_VERSION
 
 PROMPT_VERSIONS = {
-    "P1": "p1_owner",
+    "P1": "p1_owner_v1_1",
     "P2": "p2_classifier",
     "P3": "p3_drafter",
     "P4": "p4_campaign",

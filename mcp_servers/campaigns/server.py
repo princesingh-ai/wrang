@@ -6,7 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from mcp.server.mcpserver import MCPServer
 from sqlalchemy import select
 
-from app.core.approval_gate import check_sendable, expires_at_for
+from app.core.approval_gate import check_sendable, expires_at_for, pending_campaigns
 from app.llm.campaign_drafter import draft_with_p4
 from app.llm.sarvam import SarvamClient
 from app.models import Campaign, CampaignTarget, Interaction, Payment, PaymentLink, Shop
@@ -280,10 +280,12 @@ async def send_campaign(campaign_id: str) -> dict:
                     select(Campaign).where(Campaign.id == campaign_id, Campaign.business_id == bid)
                 )
             ).scalar_one_or_none()
-            if campaign is None:
-                return err("campaign not found")
-            if campaign.status == "sent":
-                return err("campaign already sent")
+            # approved is the post-approval state this tool sends; check_sendable still
+            # rejects pending, unapproved, and expired campaigns below.
+            if campaign is None or campaign.status not in ("pending_approval", "approved"):
+                return err(
+                    "campaign_id not found or not pending approval. Call get_pending_campaigns."
+                )
             gate_error = await check_sendable(s, campaign, now)
             if gate_error:
                 await audit(
@@ -399,6 +401,45 @@ async def get_campaign_status(campaign_id: str) -> dict:
             )
     except Exception as exc:  # noqa: BLE001
         return err(f"get_campaign_status failed: {exc}")
+
+
+@mcp.tool()
+async def get_pending_campaigns() -> dict:
+    """List unexpired pending_approval campaigns for this business."""
+    try:
+        async with session_scope() as s:
+            bid = business_id()
+            pending = await pending_campaigns(s, bid, utcnow())
+            result = []
+            for campaign in pending:
+                shop_names = list(
+                    (
+                        await s.execute(
+                            select(Shop.name)
+                            .join(CampaignTarget, CampaignTarget.shop_id == Shop.id)
+                            .where(CampaignTarget.campaign_id == campaign.id)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                result.append(
+                    {
+                        "campaign_id": campaign.id,
+                        "shop_names": shop_names,
+                        "target_amount": to_rupees(campaign.target_amount_paise),
+                        "created_at": campaign.created_at.isoformat()
+                        if campaign.created_at
+                        else None,
+                        "expires_at": campaign.expires_at.isoformat()
+                        if campaign.expires_at
+                        else None,
+                    }
+                )
+            await audit(s, "tool.get_pending_campaigns", details={"count": len(result)})
+            return ok(campaigns=result)
+    except Exception as exc:  # noqa: BLE001
+        return err(f"get_pending_campaigns failed: {exc}")
 
 
 if __name__ == "__main__":

@@ -138,6 +138,13 @@ Rules:
 - Use "unknown" if the request is unclear.
 ```
 
+## Prompt version history
+
+P1 v1.0 — initial design (pre-Razorpay)
+P1 v1.1 — tool list refreshed (payment tools added, mark_paid removed),
+          ID-hygiene rules added, cmp_EXAMPLE placeholder, get_pending_campaigns
+          added for approval recovery. Triggered by eval failures #11, #13, #14.
+
 ### New shop definition
 
 "New shop" = fewer than 5 invoices total AND no paid payment history. Seeded data intentionally triggers this for 2 shops so the agent's "naya shop hai, track record nahi hai" path is exercised.

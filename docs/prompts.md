@@ -8,7 +8,7 @@ model, temperature, raw output, parsed JSON and (for P1) tool results in
 
 | Prompt | Constant | File | Temp | Used by | Trigger / fallback |
 |--------|----------|------|------|---------|--------------------|
-| P1 owner orchestrator | `P1` | `p1_owner.py` | 0.2 | `app/llm/orchestrator_loop.py` | Every owner message. Max 4 tool calls. Two malformed JSON responses in a row → P5. |
+| P1 owner orchestrator | `P1_OWNER_PROMPT` | `p1_owner_v1_1.py` (v1.0 kept in `p1_owner.py`) | 0.2 | `app/llm/orchestrator_loop.py` | Every owner message. Max 4 tool calls. Two malformed JSON responses in a row → P5. |
 | P2 customer classifier | `P2` | `p2_classifier.py` | 0.2 | `app/core/customer_handler.py` | Every shop reply. One retry on invalid JSON, then intent `other`. |
 | P3 customer reply drafter | `P3` | `p3_drafter.py` | 0.5 | `app/core/customer_handler.py` | After deterministic handling of P2 intent. Missing `SARVAM_API_KEY` or failure → neutral fallback reply. |
 | P4 campaign message drafter | `P4` | `p4_campaign.py` | 0.5 | `app/llm/campaign_drafter.py` | Inside `draft_campaign` after tool-computed math and link creation. Any math mismatch, brand leak fix or failure → deterministic `build_message` fallback. |
