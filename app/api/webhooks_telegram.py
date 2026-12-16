@@ -11,6 +11,8 @@ from app.core.customer_handler import handle_customer_message
 from app.core.owner_orchestrator import handle_owner_message
 from app.llm.sarvam import SarvamClient
 from app.mcp_client import MCPClient
+from app.models.db import session_scope
+from app.services.ledger_import import import_bytes
 
 router = APIRouter()
 
@@ -30,7 +32,27 @@ async def _dispatch(role: str, update: dict[str, Any]) -> None:
     inbound = adapter.parse_update(update)
     llm = SarvamClient(settings)
     async with MCPClient(settings.business_id) as mcp:
-        if role == "owner":
+        if role == "owner" and inbound.attachments:
+            doc = inbound.attachments[0]
+            if isinstance(doc, dict) and doc.get("file_id"):
+                data = await adapter.download_file(doc["file_id"])
+                async with session_scope() as s:
+                    summary = await import_bytes(
+                        s, settings.business_id, doc.get("file_name", "ledger.csv"), data
+                    )
+                text = (
+                    f"Ledger import ho gaya: {summary['shops_created']} nayi shops, "
+                    f"{summary['invoices_created']} nayi invoices, "
+                    f"{summary['skipped']} skipped."
+                )
+                await mcp.call(
+                    "messaging",
+                    "send_outbound",
+                    {"chat_id": inbound.chat_id, "kind": "text", "text": text},
+                )
+            else:
+                await handle_owner_message(mcp=mcp, llm=llm, inbound=inbound)
+        elif role == "owner":
             await handle_owner_message(mcp=mcp, llm=llm, inbound=inbound)
         else:
             await handle_customer_message(mcp=mcp, llm=llm, inbound=inbound)

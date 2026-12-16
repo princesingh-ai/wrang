@@ -1,6 +1,7 @@
 """Telegram adapter (aiogram 3.x). The only module that imports aiogram."""
 
 import asyncio
+import io
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -115,6 +116,12 @@ class TelegramAdapter(ChannelAdapter):
             action=None,
             raw=update,
         )
+
+    async def download_file(self, file_id: str) -> bytes:
+        tg_file = await self.bot.get_file(file_id)
+        buf = io.BytesIO()
+        await self.bot.download_file(tg_file.file_path, destination=buf)
+        return buf.getvalue()
 
     async def answer_callback(self, callback_query_id: str) -> None:
         try:
