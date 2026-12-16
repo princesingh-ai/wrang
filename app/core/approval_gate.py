@@ -31,10 +31,15 @@ async def record_approval(
     if campaign is None:
         return {"ok": False, "error": "campaign not found"}
 
-    if campaign.status == "approved":
-        if campaign.expires_at and now > campaign.expires_at:
+    if campaign.status in ("approved", "sent"):
+        if campaign.status == "approved" and campaign.expires_at and now > campaign.expires_at:
             return {"ok": False, "error": "approval expired — re-draft required"}
-        return {"ok": True, "campaign_id": campaign.id, "status": "approved", "idempotent": True}
+        return {
+            "ok": True,
+            "campaign_id": campaign.id,
+            "status": campaign.status,
+            "idempotent": True,
+        }
 
     if campaign.status != "pending_approval":
         return {"ok": False, "error": f"campaign is {campaign.status}, cannot approve"}
