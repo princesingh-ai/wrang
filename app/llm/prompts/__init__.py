@@ -1,8 +1,13 @@
-from app.llm.prompts.p1_owner import P1
-from app.llm.prompts.p2_classifier import P2
-from app.llm.prompts.p3_drafter import P3
-from app.llm.prompts.p4_campaign import P4
-from app.llm.prompts.p5_fallback import P5
+from app.llm.prompts.p1_owner import P1_OWNER_PROMPT
+from app.llm.prompts.p1_owner import PROMPT_VERSION as P1_PROMPT_VERSION
+from app.llm.prompts.p2_classifier import P2_CLASSIFIER_PROMPT
+from app.llm.prompts.p2_classifier import PROMPT_VERSION as P2_PROMPT_VERSION
+from app.llm.prompts.p3_drafter import P3_DRAFTER_PROMPT
+from app.llm.prompts.p3_drafter import PROMPT_VERSION as P3_PROMPT_VERSION
+from app.llm.prompts.p4_campaign import P4_CAMPAIGN_PROMPT
+from app.llm.prompts.p4_campaign import PROMPT_VERSION as P4_PROMPT_VERSION
+from app.llm.prompts.p5_fallback import P5_FALLBACK_PROMPT
+from app.llm.prompts.p5_fallback import PROMPT_VERSION as P5_PROMPT_VERSION
 
 PROMPT_VERSIONS = {
     "P1": "p1_owner",
@@ -21,4 +26,17 @@ def render(template: str, **kwargs: object) -> str:
     return out
 
 
-__all__ = ["P1", "P2", "P3", "P4", "P5", "PROMPT_VERSIONS", "render"]
+__all__ = [
+    "P1_OWNER_PROMPT",
+    "P2_CLASSIFIER_PROMPT",
+    "P3_DRAFTER_PROMPT",
+    "P4_CAMPAIGN_PROMPT",
+    "P5_FALLBACK_PROMPT",
+    "P1_PROMPT_VERSION",
+    "P2_PROMPT_VERSION",
+    "P3_PROMPT_VERSION",
+    "P4_PROMPT_VERSION",
+    "P5_PROMPT_VERSION",
+    "PROMPT_VERSIONS",
+    "render",
+]

@@ -5,9 +5,36 @@ from sqlalchemy import select
 from app.channels.base import InboundMessage
 from app.core.customer_handler import handle_customer_message
 from app.llm.orchestrator_loop import run_owner_loop
+from app.llm.prompts import (
+    P1_OWNER_PROMPT,
+    P1_PROMPT_VERSION,
+    P2_CLASSIFIER_PROMPT,
+    P2_PROMPT_VERSION,
+    P3_DRAFTER_PROMPT,
+    P3_PROMPT_VERSION,
+    P4_CAMPAIGN_PROMPT,
+    P4_PROMPT_VERSION,
+    P5_FALLBACK_PROMPT,
+    P5_PROMPT_VERSION,
+)
 from app.llm.sarvam import parse_json
-from app.models import Invoice, PaymentClaim, Shop
+from app.models import Interaction, Invoice, PaymentClaim, Shop
 from app.models.db import session_scope
+
+
+def test_restored_prompts_and_versions():
+    assert {
+        P1_PROMPT_VERSION,
+        P2_PROMPT_VERSION,
+        P3_PROMPT_VERSION,
+        P4_PROMPT_VERSION,
+        P5_PROMPT_VERSION,
+    } == {"v1.0"}
+    assert "Collection Operator" in P1_OWNER_PROMPT
+    assert "promise_date" in P2_CLASSIFIER_PROMPT
+    assert "UPI link" in P3_DRAFTER_PROMPT
+    assert "WhatsApp utility-template style" in P4_CAMPAIGN_PROMPT
+    assert "campaign_approve" in P5_FALLBACK_PROMPT
 
 
 def test_parse_json_handles_fences_and_prose():
@@ -45,6 +72,7 @@ async def test_double_malformed_falls_back_to_p5():
     )
     assert res.fallback_used is True
     assert "100" in res.message
+    assert all(m["prompt_version"] == "v1.0" for m in res.meta if "prompt" in m)
 
 
 class QueueLLM:
@@ -112,8 +140,17 @@ async def test_paid_claim_never_settles_and_sanitizes_brand(mcp_client):
         async with session_scope() as s:
             inv_row = (await s.execute(select(Invoice).where(Invoice.id == inv_id))).scalar_one()
             claims = (await s.execute(select(PaymentClaim))).scalars().all()
+            outbound = (
+                await s.execute(
+                    select(Interaction).where(Interaction.direction == "outbound")
+                )
+            ).scalars().one()
         assert inv_row.status != "paid"
         assert len(claims) == 1 and claims[0].status == "open"
+        assert outbound.meta_json["p2"][0]["prompt_version"] == "v1.0"
+        assert outbound.meta_json["p3"][0]["prompt_version"] == "v1.0"
+        assert outbound.meta_json["p2"][0]["raw"]
+        assert outbound.meta_json["p3"][0]["raw"]
 
 
 async def test_dispute_pauses_shop_and_escalates(mcp_client):

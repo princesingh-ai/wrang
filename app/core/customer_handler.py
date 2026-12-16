@@ -10,7 +10,13 @@ from app.config import get_settings
 from app.core.audit import log_audit
 from app.core.router import shop_for_chat
 from app.llm.orchestrator_loop import today_ist
-from app.llm.prompts import P2, P3, render
+from app.llm.prompts import (
+    P2_CLASSIFIER_PROMPT,
+    P2_PROMPT_VERSION,
+    P3_DRAFTER_PROMPT,
+    P3_PROMPT_VERSION,
+    render,
+)
 from app.llm.sarvam import parse_json
 from app.models import (
     Business,
@@ -39,7 +45,7 @@ VALID_INTENTS = {
 async def _classify(llm: Any, text: str) -> tuple[dict, list[dict]]:
     meta: list[dict] = []
     messages = [
-        {"role": "system", "content": render(P2, today=today_ist())},
+        {"role": "system", "content": render(P2_CLASSIFIER_PROMPT, today=today_ist())},
         {"role": "user", "content": text},
     ]
     parsed = None
@@ -49,6 +55,7 @@ async def _classify(llm: Any, text: str) -> tuple[dict, list[dict]]:
         meta.append(
             {
                 "prompt": "P2",
+                "prompt_version": P2_PROMPT_VERSION,
                 "model": getattr(getattr(llm, "settings", None), "sarvam_model", "unknown"),
                 "temperature": 0.2,
                 "raw": raw,
@@ -84,7 +91,7 @@ async def _draft(
         "ledger_facts": facts,
     }
     messages = [
-        {"role": "system", "content": render(P3, business_name=business_name)},
+        {"role": "system", "content": render(P3_DRAFTER_PROMPT, business_name=business_name)},
         {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
     ]
     fallback = {
@@ -95,12 +102,23 @@ async def _draft(
     try:
         raw = await llm.complete(messages, temperature=0.5)
     except Exception as exc:  # noqa: BLE001
-        meta.append({"prompt": "P3", "error": str(exc)})
+        meta.append(
+            {
+                "prompt": "P3",
+                "prompt_version": P3_PROMPT_VERSION,
+                "model": getattr(getattr(llm, "settings", None), "sarvam_model", "unknown"),
+                "temperature": 0.5,
+                "raw": None,
+                "parsed": None,
+                "error": str(exc),
+            }
+        )
         return fallback, meta
     parsed = parse_json(raw)
     meta.append(
         {
             "prompt": "P3",
+            "prompt_version": P3_PROMPT_VERSION,
             "model": getattr(getattr(llm, "settings", None), "sarvam_model", "unknown"),
             "temperature": 0.5,
             "raw": raw,
@@ -225,8 +243,10 @@ async def handle_customer_message(
     classifier, p2_meta = await _classify(llm, text)
     intent = classifier.get("intent", "other")
     parsed_amount = classifier.get("amount")
+    if parsed_amount is None:
+        parsed_amount = classifier.get("promised_amount")
     parsed_percent = classifier.get("percent")
-    parsed_date = classifier.get("date")
+    parsed_date = classifier.get("date") or classifier.get("promise_date")
     invoice_no = classifier.get("invoice_no")
 
     facts: dict = {"intent": intent}

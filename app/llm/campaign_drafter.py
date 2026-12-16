@@ -4,7 +4,7 @@ import json
 from datetime import date, timedelta
 from typing import Any
 
-from app.llm.prompts import P4, render
+from app.llm.prompts import P4_CAMPAIGN_PROMPT, P4_PROMPT_VERSION, render
 from app.llm.sarvam import parse_json
 from mcp_servers.common.money import to_rupees
 
@@ -110,11 +110,12 @@ async def draft_with_p4(
         "payment_link": link,
     }
     messages = [
-        {"role": "system", "content": render(P4, business_name=business_name)},
+        {"role": "system", "content": render(P4_CAMPAIGN_PROMPT, business_name=business_name)},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
     meta: dict = {
         "prompt": "P4",
+        "prompt_version": P4_PROMPT_VERSION,
         "model": getattr(getattr(llm, "settings", None), "sarvam_model", "unknown"),
         "temperature": 0.5,
         "computed": computed,

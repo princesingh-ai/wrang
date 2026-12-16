@@ -5,7 +5,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from app.llm.prompts import P1, P5, render
+from app.llm.prompts import (
+    P1_OWNER_PROMPT,
+    P1_PROMPT_VERSION,
+    P5_FALLBACK_PROMPT,
+    P5_PROMPT_VERSION,
+    render,
+)
 from app.llm.sarvam import parse_json
 from app.mcp_client import ALLOWED_TOOLS, TOOL_CATALOG
 from app.models.base import utcnow
@@ -51,7 +57,9 @@ async def run_owner_loop(
 ) -> LoopResult:
     today = today_ist()
     catalog = "\n".join(f"- {line}" for line in TOOL_CATALOG.values())
-    system = render(P1, today=today, business_name=business_name, tool_catalog=catalog)
+    system = render(
+        P1_OWNER_PROMPT, today=today, business_name=business_name, tool_catalog=catalog
+    )
     messages: list[dict] = [{"role": "system", "content": system}]
     if history:
         messages.extend(history)
@@ -66,6 +74,7 @@ async def run_owner_loop(
         meta.append(
             {
                 "prompt": prompt_name,
+                "prompt_version": P1_PROMPT_VERSION,
                 "model": getattr(getattr(llm, "settings", None), "sarvam_model", "unknown"),
                 "temperature": temp,
                 "raw": raw,
@@ -163,14 +172,23 @@ async def run_p5_fallback(
 ) -> LoopResult:
     today = today_ist()
     messages = [
-        {"role": "system", "content": render(P5, today=today)},
+        {"role": "system", "content": render(P5_FALLBACK_PROMPT, today=today)},
         {"role": "user", "content": owner_text},
     ]
     raw = ""
     try:
         raw = await llm.complete(messages, temperature=0.0)
     except Exception as exc:  # noqa: BLE001
-        meta.append({"prompt": "P5", "raw": "", "parsed": None, "error": str(exc)})
+        meta.append(
+            {
+                "prompt": "P5",
+                "prompt_version": P5_PROMPT_VERSION,
+                "model": getattr(getattr(llm, "settings", None), "sarvam_model", "unknown"),
+                "raw": "",
+                "parsed": None,
+                "error": str(exc),
+            }
+        )
         return LoopResult(
             message="Data load nahi ho paya. Kripya dobara try karein.",
             tool_calls=tool_calls,
@@ -181,6 +199,7 @@ async def run_p5_fallback(
     meta.append(
         {
             "prompt": "P5",
+            "prompt_version": P5_PROMPT_VERSION,
             "model": getattr(getattr(llm, "settings", None), "sarvam_model", "unknown"),
             "temperature": 0.0,
             "raw": raw,
@@ -212,12 +231,12 @@ def _failed(result: dict) -> bool:
 async def _execute_fallback_intent(*, mcp: Any, parsed: dict, tool_calls: list, meta: list) -> str:
     intent = str(parsed.get("intent") or "unknown")
     shop_name = parsed.get("shop_name")
-    if intent == "list_outstanding":
+    if intent in ("list_outstanding", "outstanding"):
         res = await _tool(mcp, "ledger", "get_outstanding", {}, tool_calls, meta)
         if _failed(res):
             return "Data load nahi hua. Kripya dobara try karein."
         return f"Total outstanding Rs.{res['total']} hai, {res['count']} invoices par."
-    if intent == "business_summary":
+    if intent in ("business_summary", "summary"):
         res = await _tool(mcp, "ledger", "get_business_summary", {}, tool_calls, meta)
         if _failed(res):
             return "Data load nahi hua. Kripya dobara try karein."
@@ -259,12 +278,21 @@ async def _execute_fallback_intent(*, mcp: Any, parsed: dict, tool_calls: list, 
         if _failed(res):
             return "Data load nahi hua. Kripya dobara try karein."
         return f"{len(res.get('claims', []))} open payment claims hain."
-    if intent == "approve":
+    if intent == "mark_paid":
+        return (
+            "Payment mark karne ka tool nahi hai; "
+            "Razorpay webhook verify hone par hi invoice settle hota hai."
+        )
+    if intent in ("approve", "campaign_approve"):
         return "Pending campaign approve karne ke liye 'approve' bhejein."
+    if intent == "campaign_cancel":
+        return "Pending campaign reject karne ke liye Reject button dabayein."
+    if intent == "pause_shop":
+        return "Shop pause karne ke liye dispute note karein; collections pause ho jayega."
     if intent == "campaign_status":
         return "Campaign ID ke saath status check karein."
-    if intent == "campaign_draft":
+    if intent in ("campaign_draft", "campaign_terms"):
         return "Campaign draft karne ke liye target aur shops batayein."
-    if intent == "help":
+    if intent in ("help", "smalltalk"):
         return "Outstanding, shop score, campaign plan ya payment claims pooch sakte hain."
     return "Samajh nahi aaya. Kripya dobara batayein."

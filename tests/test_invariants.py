@@ -42,6 +42,7 @@ async def test_p4_mismatched_llm_math_is_rejected():
         link="https://rzp.io/l/x",
     )
     assert meta.get("fallback") is True
+    assert meta.get("prompt_version") == "v1.0"
     assert "42750" in msg
 
 
