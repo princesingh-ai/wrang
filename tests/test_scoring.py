@@ -22,7 +22,7 @@ async def test_outstanding_totals_by_profile(db_env):
     async with session_scope() as s:
         outs = await shop_outstanding_map(s, "biz_demo")
         total = sum(outs.values())
-        assert total == 264000_00  # 151000 reliable + 70000 okay + 35000 risky + 8000 new
+        assert total == 274000_00  # 151000 reliable + 70000 okay + 45000 risky + 8000 new
         shops = {sh.name: sh for sh in (await s.execute(select(Shop))).scalars().all()}
         reliable = [
             "Sharma Traders",
@@ -40,5 +40,9 @@ async def test_outstanding_totals_by_profile(db_env):
             "Arora Traders",
         ]
         assert sum(outs[shops[n].id] for n in okay) == 70000_00
+        risky = ["Sood Enterprises", "Malhotra Traders", "Khanna Hardware"]
+        assert sum(outs[shops[n].id] for n in risky) == 45000_00
+        new = ["Yadav General Store", "Chauhan Traders"]
+        assert sum(outs[shops[n].id] for n in new) == 8000_00
         hinglish = sum(1 for sh in shops.values() if sh.language_pref == "hinglish")
         assert hinglish == 12

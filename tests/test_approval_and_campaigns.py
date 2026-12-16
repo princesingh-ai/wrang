@@ -22,7 +22,7 @@ async def test_draft_has_tool_math_and_send_requires_approval(mcp_client):
         )
         assert draft["ok"] and draft["status"] == "pending_approval"
         math = draft["drafts"][0]["math"]
-        assert math == {"original": 45000, "discount": 2250, "payable": 42750}
+        assert math == {"original": 42000, "discount": 2100, "payable": 39900}
         cid = draft["campaign_id"]
 
         rejected = await mcp.call("campaigns", "send_campaign", {"campaign_id": cid})
@@ -44,7 +44,7 @@ async def test_draft_has_tool_math_and_send_requires_approval(mcp_client):
         assert sent["sent_count"] == 1 and sent["failed"] == 0
 
         status = await mcp.call("campaigns", "get_campaign_status", {"campaign_id": cid})
-        assert status["ok"] and status["target"] == 42750
+        assert status["ok"] and status["target"] == 39900
 
         async with session_scope() as s:
             camp = (await s.execute(select(Campaign).where(Campaign.id == cid))).scalar_one()

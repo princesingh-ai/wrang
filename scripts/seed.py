@@ -26,7 +26,7 @@ SHOPS: list[dict] = [
     dict(
         name="Sharma Traders",
         lang="hinglish",
-        open=[(30000, 12), (15000, 45)],
+        open=[(27000, 12), (15000, 45)],
         paid=[(28000, 0), (22000, 0)],
         disputed=[],
         resp=0.95,
@@ -34,7 +34,7 @@ SHOPS: list[dict] = [
     dict(
         name="Gupta Electricals",
         lang="hinglish",
-        open=[(35000, 22)],
+        open=[(38000, 22)],
         paid=[(41000, 0), (33000, 0), (25000, 0)],
         disputed=[],
         resp=0.92,
@@ -50,7 +50,7 @@ SHOPS: list[dict] = [
     dict(
         name="Ramesh Pharma",
         lang="en",
-        open=[(23000, 8)],
+        open=[(25000, 8)],
         paid=[(31000, 0), (27000, 0), (19000, 0)],
         disputed=[],
         resp=0.88,
@@ -58,7 +58,7 @@ SHOPS: list[dict] = [
     dict(
         name="Verma Traders",
         lang="hinglish",
-        open=[(20000, 55)],
+        open=[(18000, 55)],
         paid=[(24000, 0), (21000, 0), (17000, 0)],
         disputed=[],
         resp=0.90,
@@ -108,7 +108,7 @@ SHOPS: list[dict] = [
     dict(
         name="Sood Enterprises",
         lang="hinglish",
-        open=[(15000, 70)],
+        open=[(20000, 70)],
         paid=[(9000, 25)],
         disputed=[8000],
         resp=0.20,
@@ -116,7 +116,7 @@ SHOPS: list[dict] = [
     dict(
         name="Malhotra Traders",
         lang="hinglish",
-        open=[(12000, 33)],
+        open=[(15000, 33)],
         paid=[(8000, 30)],
         disputed=[6000],
         resp=0.25,
@@ -124,7 +124,7 @@ SHOPS: list[dict] = [
     dict(
         name="Khanna Hardware",
         lang="hinglish",
-        open=[(8000, 46)],
+        open=[(10000, 46)],
         paid=[(6000, 35)],
         disputed=[5000],
         resp=0.15,

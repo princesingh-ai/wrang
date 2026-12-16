@@ -138,6 +138,31 @@ Rules:
 - Use "unknown" if the request is unclear.
 ```
 
+## Seed data breakdown
+
+`scripts/seed.py` creates 15 shops, 50 invoices, and ₹2,74,000 open outstanding:
+
+| Category | Shop | Invoices | Outstanding |
+|----------|------|----------|-------------|
+| Reliable | Sharma Traders | 4 | ₹42,000 |
+| Reliable | Gupta Electricals | 4 | ₹38,000 |
+| Reliable | Balaji Hardware | 4 | ₹28,000 |
+| Reliable | Ramesh Pharma | 4 | ₹25,000 |
+| Reliable | Verma Traders | 4 | ₹18,000 |
+| Okay | Singla Traders | 5 | ₹18,000 |
+| Okay | Kohli Distributors | 4 | ₹16,000 |
+| Okay | Bansal Brothers | 4 | ₹14,000 |
+| Okay | Mehra Store | 3 | ₹12,000 |
+| Okay | Arora Traders | 3 | ₹10,000 |
+| Risky | Sood Enterprises | 3 | ₹20,000 |
+| Risky | Malhotra Traders | 3 | ₹15,000 |
+| Risky | Khanna Hardware | 3 | ₹10,000 |
+| New shop | Yadav General Store | 1 | ₹5,000 |
+| New shop | Chauhan Traders | 1 | ₹3,000 |
+
+Category totals: Reliable 5 shops / 20 invoices / ₹1,51,000; Okay 5 / 19 / ₹70,000;
+Risky 3 / 9 / ₹45,000; New shop 2 / 2 / ₹8,000.
+
 ## D1–D25 decisions
 
 | # | Decision | Rationale |

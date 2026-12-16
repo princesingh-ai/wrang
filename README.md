@@ -140,7 +140,7 @@ memory adapter records outbound messages instead of sending them.
 `scripts/seed.py` creates 15 shops and 50 invoices deterministically: 5 Reliable
 (outstanding ₹1.51L), 5 Okay (₹0.70L), 3 Risky with disputes, 2 new shops;
 80% Hinglish / 20% English; 31 historical captured payments. Total open outstanding
-₹2.64L. Note: the spec's "<5 invoices = new shop" rule cannot hold for every active
+₹2.74L. Note: the spec's "<5 invoices = new shop" rule cannot hold for every active
 shop with 50 invoices across 15 shops, so the seed interprets it as "no paid history
 and fewer than 5 invoices = new shop".
 
