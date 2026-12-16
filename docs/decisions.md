@@ -190,7 +190,7 @@ Risky 3 / 9 / ₹45,000; New shop 2 / 2 / ₹8,000.
 | D12 | Money stored as integer paise; integer math in tools | Avoids float rounding errors in money |
 | D13 | Sarvam chat completions, JSON protocol, max 4 tool calls, P5 on double malformed | Bounded, recoverable LLM loop |
 | D14 | Log prompt version, model, raw/parsed output, tool result in `interactions.meta_json` | Debuggable and auditable LLM behaviour |
-| D15 | Webhook HMAC-SHA256 over raw body with `compare_digest`; idempotent by event.id + payment.id | Authentic, replay-safe settlement |
+| D15 | Webhook HMAC-SHA256 over raw body with `compare_digest`; primary dedupe by `x-razorpay-event-id` UNIQUE with body event.id + payment.id secondary | Authentic, replay-safe settlement |
 | D16 | Allocation: exact settle, under = partial + balance link, over = settle + credit, mismatch = queue | Never auto-close an invoice on a mismatch |
 | D17 | Owner allowlist enforced server-side by Telegram user ID | Prompt injection cannot grant owner rights |
 | D18 | Trust score weights 35/20/20/15/10; labels Reliable 80+, Okay 50–79, Risky <50; new = fewer than 5 invoices and no paid history | Deterministic, explainable scoring |

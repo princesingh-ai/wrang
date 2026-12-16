@@ -75,6 +75,24 @@ or:
 uv run python scripts/simulate_customer.py
 ```
 
+## Razorpay test-mode verification
+
+`POST /dev/simulate/razorpay` is simulation only, not live Razorpay verification. A human
+with Razorpay test-mode keys and a public HTTPS tunnel must execute these steps and
+attach the results to PR #1 before merge.
+
+1. Start the app: `docker compose up`. Expose with `cloudflared tunnel --url http://localhost:8000` (or ngrok). Copy the public HTTPS URL.
+2. Razorpay dashboard → Settings → Webhooks → Add endpoint: `https://<tunnel>/webhooks/razorpay`, set `RAZORPAY_WEBHOOK_SECRET` locally to a matching random string, subscribe to `payment.captured`, `payment.failed`, `payment_link.paid`, `refund.processed`, `order.paid`.
+3. Create a payment link via the customer bot or `/dev/` helper for a small test amount (₹1).
+4. Pay with Razorpay test UPI (success@razorpay) or test card `4111 1111 1111 1111`.
+5. Verify:
+   - `payment.captured` arrives, signature verified, event stored in `processed_webhook_events`
+   - invoice moves to `captured` → `settled` in `payments` / `invoices` tables
+   - audit_log has one entry per event
+   - Trigger a refund from Razorpay dashboard → `refund.processed` arrives → invoice reopens
+6. Replay the same `payment.captured` event (Razorpay dashboard has a "resend" option, or curl the webhook with the same payload and signature): confirm no duplicate processing.
+7. Send a forged signature (curl with a wrong header): confirm HTTP 400 and no DB mutation.
+
 ## 5. Approval gate operations
 
 - A draft creates a campaign in `pending_approval` with a 60-minute `expires_at`.
@@ -117,8 +135,9 @@ reason.
   a proxy is not rewriting the raw body.
 - **Telegram 401/403** — token wrong or bot not started by the user; Telegram requires
   the user to `/start` the bot first.
-- **Duplicate webhook** — expected; `processed_webhook_events` has composite PK
-  `(event_id, payment_id)` plus a duplicate `razorpay_payment_id` guard.
+- **Duplicate webhook** — expected; `processed_webhook_events` has UNIQUE
+  `header_event_id` (from `x-razorpay-event-id`), composite PK `(event_id, payment_id)`,
+  and a duplicate `razorpay_payment_id` guard.
 - **JSON drift from the LLM** — two malformed P1 responses in a row trigger the
   temperature-0 P5 router. All raw/parsed LLM I/O is stored in `interactions.meta_json`
   for debugging.
