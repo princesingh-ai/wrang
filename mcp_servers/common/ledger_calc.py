@@ -58,10 +58,10 @@ async def shop_outstanding_map(session: AsyncSession, business_id: str) -> dict[
 
 
 def _label(score: float, total_invoices: int, paid_invoices: int) -> str:
-    # Seed constraint: 50 invoices across 15 shops cannot give every active shop 5 invoices,
-    # so a shop with no settled history and <5 invoices is "new"; otherwise use score bands.
+    # With 50 invoices across 15 shops, 13 active shops cannot each reach 5 invoices, so a
+    # new shop is one with no paid history and <5 invoices total; otherwise use score bands.
     if total_invoices < 5 and paid_invoices == 0:
-        return "new shop"
+        return "new"
     if score >= 80:
         return "Reliable"
     if score >= 50:

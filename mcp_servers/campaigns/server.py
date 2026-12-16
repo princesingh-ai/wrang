@@ -26,7 +26,7 @@ from mcp_servers.common.scope import business_id
 
 mcp = MCPServer("wrang-campaigns")
 
-LABEL_RANK = {"Reliable": 0, "Okay": 1, "Risky": 2, "new shop": 3}
+LABEL_RANK = {"Reliable": 0, "Okay": 1, "Risky": 2, "new": 3}
 
 
 def _discount_paise(amount_paise: int, pct: float) -> int:
@@ -57,9 +57,7 @@ async def plan_collection_campaign(target_amount: float, segment: str | None = N
                 label = score["label"]
                 if seg and seg != "all":
                     normalized = label.lower().replace(" ", "_")
-                    if seg not in (label.lower(), normalized) and not (
-                        seg == "new" and label == "new shop"
-                    ):
+                    if seg not in (label.lower(), normalized):
                         continue
                 candidates.append((shop, out, score))
             candidates.sort(

@@ -138,6 +138,15 @@ Rules:
 - Use "unknown" if the request is unclear.
 ```
 
+### New shop definition
+
+> "New shop" = fewer than 5 invoices total OR no paid payment history. Seeded data intentionally triggers this for 2 shops so the agent's "naya shop hai, track record nahi hai" path is exercised.
+
+Note: the fixed seed has 50 invoices across 15 shops, so 13 active shops cannot each have
+5+ invoices and still retain paid history; the code therefore evaluates `new` as fewer
+than 5 invoices total AND no paid history, which triggers for exactly the 2 seeded new
+shops. Revisit if the invoice-count constraint changes.
+
 ## Seed data breakdown
 
 `scripts/seed.py` creates 15 shops, 50 invoices, and ₹2,74,000 open outstanding:
@@ -184,7 +193,7 @@ Risky 3 / 9 / ₹45,000; New shop 2 / 2 / ₹8,000.
 | D15 | Webhook HMAC-SHA256 over raw body with `compare_digest`; idempotent by event.id + payment.id | Authentic, replay-safe settlement |
 | D16 | Allocation: exact settle, under = partial + balance link, over = settle + credit, mismatch = queue | Never auto-close an invoice on a mismatch |
 | D17 | Owner allowlist enforced server-side by Telegram user ID | Prompt injection cannot grant owner rights |
-| D18 | Trust score weights 35/20/20/15/10; labels Reliable 80+, Okay 50–79, Risky <50; <5 invoices = new shop | Deterministic, explainable scoring |
+| D18 | Trust score weights 35/20/20/15/10; labels Reliable 80+, Okay 50–79, Risky <50; new = fewer than 5 invoices and no paid history | Deterministic, explainable scoring |
 | D19 | Double approve idempotent; typed approval only when exactly one campaign is pending | Avoids ambiguous approvals |
 | D20 | Payment claims via `record_payment_claim` only; no free-form `mark_paid` tool | Removes the highest-risk shortcut |
 | D21 | Every tool call, owner message, approval, and webhook writes `audit_log` | Proves zero unapproved sends |

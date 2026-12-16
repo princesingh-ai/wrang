@@ -15,7 +15,7 @@ async def test_seed_counts_and_profile_labels(db_env):
         for shop in (await s.execute(select(Shop))).scalars().all():
             score = await compute_shop_score(s, shop)
             labels[score["label"]] = labels.get(score["label"], 0) + 1
-        assert labels == {"Reliable": 5, "Okay": 5, "Risky": 3, "new shop": 2}
+        assert labels == {"Reliable": 5, "Okay": 5, "Risky": 3, "new": 2}
 
 
 async def test_outstanding_totals_by_profile(db_env):
@@ -46,3 +46,12 @@ async def test_outstanding_totals_by_profile(db_env):
         assert sum(outs[shops[n].id] for n in new) == 8000_00
         hinglish = sum(1 for sh in shops.values() if sh.language_pref == "hinglish")
         assert hinglish == 12
+
+
+async def test_seeded_new_shop_returns_score_label_new(mcp_client):
+    async with mcp_client() as mcp:
+        found = await mcp.call("ledger", "find_shop", {"query": "Yadav General Store"})
+        assert found["ok"] is True, found
+        yadav = found["matches"][0]
+        assert yadav["name"] == "Yadav General Store"
+        assert yadav["score_label"] == "new"
