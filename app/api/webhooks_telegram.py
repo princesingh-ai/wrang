@@ -29,33 +29,36 @@ async def _dispatch(role: str, update: dict[str, Any]) -> None:
     adapter = adapters.get(channel)
     if adapter is None:
         return
-    inbound = adapter.parse_update(update)
     llm = SarvamClient(settings)
     async with MCPClient(settings.business_id) as mcp:
-        if role == "owner" and inbound.attachments:
-            doc = inbound.attachments[0]
-            if isinstance(doc, dict) and doc.get("file_id"):
-                data = await adapter.download_file(doc["file_id"])
-                async with session_scope() as s:
-                    summary = await import_bytes(
-                        s, settings.business_id, doc.get("file_name", "ledger.csv"), data
+
+        async def on_inbound(inbound) -> None:
+            if role == "owner" and inbound.attachments:
+                doc = inbound.attachments[0]
+                if isinstance(doc, dict) and doc.get("file_id"):
+                    data = await adapter.download_file(doc["file_id"])
+                    async with session_scope() as s:
+                        summary = await import_bytes(
+                            s, settings.business_id, doc.get("file_name", "ledger.csv"), data
+                        )
+                    text = (
+                        f"Ledger import ho gaya: {summary['shops_created']} nayi shops, "
+                        f"{summary['invoices_created']} nayi invoices, "
+                        f"{summary['skipped']} skipped."
                     )
-                text = (
-                    f"Ledger import ho gaya: {summary['shops_created']} nayi shops, "
-                    f"{summary['invoices_created']} nayi invoices, "
-                    f"{summary['skipped']} skipped."
-                )
-                await mcp.call(
-                    "messaging",
-                    "send_outbound",
-                    {"chat_id": inbound.chat_id, "kind": "text", "text": text},
-                )
-            else:
+                    await mcp.call(
+                        "messaging",
+                        "send_outbound",
+                        {"chat_id": inbound.chat_id, "kind": "text", "text": text},
+                    )
+                else:
+                    await handle_owner_message(mcp=mcp, llm=llm, inbound=inbound)
+            elif role == "owner":
                 await handle_owner_message(mcp=mcp, llm=llm, inbound=inbound)
-        elif role == "owner":
-            await handle_owner_message(mcp=mcp, llm=llm, inbound=inbound)
-        else:
-            await handle_customer_message(mcp=mcp, llm=llm, inbound=inbound)
+            else:
+                await handle_customer_message(mcp=mcp, llm=llm, inbound=inbound)
+
+        await adapter.feed_update(update, on_inbound)
     await adapter.close()
 
 

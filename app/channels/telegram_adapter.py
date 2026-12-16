@@ -5,8 +5,8 @@ import io
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from aiogram import Bot
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram import Bot, Dispatcher
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 
 from app.channels.base import ChannelAdapter, InboundMessage, OutboundMessage
 from app.config import get_settings
@@ -18,6 +18,8 @@ class TelegramAdapter(ChannelAdapter):
         self.token = token
         self.business_id = business_id
         self._bot: Bot | None = None
+        self._dispatcher: Dispatcher | None = None
+        self._on_inbound: Callable[[InboundMessage], Awaitable[Any]] | None = None
 
     @property
     def bot(self) -> Bot:
@@ -116,6 +118,43 @@ class TelegramAdapter(ChannelAdapter):
             action=None,
             raw=update,
         )
+
+    def build_dispatcher(self) -> Dispatcher:
+        if self._dispatcher is None:
+            dp = Dispatcher()
+
+            @dp.message()
+            async def _on_message(message: Message, **_: Any) -> None:
+                payload = message.model_dump(by_alias=True, exclude_none=True)
+                await self._feed_inbound({"message": payload})
+
+            @dp.edited_message()
+            async def _on_edited_message(message: Message, **_: Any) -> None:
+                payload = message.model_dump(by_alias=True, exclude_none=True)
+                await self._feed_inbound({"edited_message": payload})
+
+            @dp.callback_query()
+            async def _on_callback_query(callback_query: CallbackQuery, **_: Any) -> None:
+                payload = callback_query.model_dump(by_alias=True, exclude_none=True)
+                await self._feed_inbound({"callback_query": payload})
+
+            self._dispatcher = dp
+        return self._dispatcher
+
+    async def _feed_inbound(self, update: dict[str, Any]) -> None:
+        if self._on_inbound is not None:
+            await self._on_inbound(self.parse_update(update))
+
+    async def feed_update(
+        self,
+        update: dict[str, Any],
+        on_inbound: Callable[[InboundMessage], Awaitable[Any]],
+        *,
+        dispatcher: Dispatcher | None = None,
+    ) -> None:
+        self._on_inbound = on_inbound
+        dp = dispatcher or self.build_dispatcher()
+        await dp.feed_update(self.bot, Update.model_validate(update))
 
     async def download_file(self, file_id: str) -> bytes:
         tg_file = await self.bot.get_file(file_id)
