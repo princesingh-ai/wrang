@@ -12,7 +12,7 @@ class Settings(BaseSettings):
 
     env: str = "dev"
     product_name: str = "Wrang"
-    database_url: str = "postgresql+asyncpg://wrang:wrang@localhost:5432/wrang"
+    database_url: str = "postgresql+asyncpg://wrang:wrang@localhost:5433/wrang"
 
     sarvam_api_key: str = ""
     sarvam_model: str = "sarvam-105b"
@@ -38,6 +38,20 @@ class Settings(BaseSettings):
     metrics_basic_auth: str = ""
     backup_dir: str = "~/wrang-backups"
     backup_retain_days: int = 7
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _encode_raw_at_in_password(cls, v: object) -> object:
+        if not isinstance(v, str) or "://" not in v or "@" not in v:
+            return v
+        scheme, rest = v.split("://", 1)
+        userinfo, sep, host = rest.rpartition("@")
+        if not sep or ":" not in userinfo:
+            return v
+        user, password = userinfo.split(":", 1)
+        if "@" not in password:
+            return v
+        return f"{scheme}://{user}:{password.replace('@', '%40')}@{host}"
 
     @field_validator("owner_telegram_ids", mode="before")
     @classmethod

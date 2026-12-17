@@ -16,15 +16,25 @@ Everything below is copy-pasteable.
 
 ### Troubleshooting
 
-- **`bind: address already in use` on 5432** — On macOS, EDB PostgreSQL 18
-  (`/Library/PostgreSQL/18/bin/postgres`) is often already bound to 5432 and is not
-  managed by Homebrew. Wrang ships with host port **5433** for the Postgres container;
-  do not change it back to 5432. If you prefer 5432 and are sure it's free, verify with
-  `sudo lsof -nP -iTCP:5432 -sTCP:LISTEN` before mapping.
-- **`password authentication failed for user "wrang"`** — the `db` container likely never
-  started (usually the 5432 conflict), so host commands (`alembic`, `seed`, `scripts/*.sh`)
-  reached the Mac's EDB PostgreSQL 18 instead. Keep the host `DATABASE_URL` on
-  `localhost:5433`; the app container always uses `db:5432` on the Docker network.
+- **`bind: address already in use` on 5432** — On macOS, EDB PostgreSQL 18 at
+  `/Library/PostgreSQL/18/bin/postgres` often occupies 5432 and is not managed by
+  Homebrew. Wrang uses host port **5433** for its Postgres container. Host
+  `alembic`/`seed` must use `localhost:5433`; app container uses `db:5432`. Verify:
+  ```bash
+  sudo lsof -nP -iTCP:5432 -sTCP:LISTEN
+  grep -nE '^(POSTGRES|DATABASE_URL)' .env
+  docker compose config | grep -A3 DATABASE_URL
+  curl -i http://localhost:8000/health
+  ```
+  `uv run python scripts/doctor.py` checks all of the above and prints fixes. Do not map
+  the host port back to 5432, and do not stop the host EDB PostgreSQL 18 process.
+- **`password authentication failed for user "wrang"`** — host `DATABASE_URL` is hitting
+  EDB on 5432 or its password does not match `POSTGRES_PASSWORD`; use
+  `postgresql+asyncpg://wrang:<password>@localhost:5433/wrang` (percent-encode special
+  characters such as `@` as `%40`).
+- **zsh `#` comments** — interactive zsh treats `#` as arguments unless
+  `setopt interactivecomments` is set. The commands below avoid inline `#` comments;
+  prefer `scripts/local_up.sh` and `scripts/local_down.sh`.
 
 ### Quick Tunnel (no domain required)
 
@@ -55,16 +65,17 @@ keep it running. Without `--quick-tunnel`, `install_launchd.sh` requires a
 cloudflared tunnel login
 cloudflared tunnel create wrang-pilot
 cloudflared tunnel route dns wrang-pilot wrang.<yourdomain>
+```
 
-# write ~/.cloudflared/config.yml
-cat > ~/.cloudflared/config.yml <<'YAML'
+Write `~/.cloudflared/config.yml`:
+
+```yaml
 tunnel: wrang-pilot
 credentials-file: /Users/<your-user>/.cloudflared/<tunnel-uuid>.json
 ingress:
   - hostname: wrang.<yourdomain>
     service: http://localhost:8000
   - service: http_status:404
-YAML
 ```
 
 Replace `<tunnel-uuid>.json` with the file printed by `cloudflared tunnel create
@@ -73,28 +84,47 @@ both need your Cloudflare login.
 
 ### First run
 
+Fill `.env` (never commit it):
+
+- `DATABASE_URL=postgresql+asyncpg://wrang:<password>@localhost:5433/wrang` — host port
+  5433; password matches `POSTGRES_PASSWORD` (default `wrang`).
+- `SARVAM_API_KEY` — https://dashboard.sarvam.ai → API keys.
+- `TELEGRAM_OWNER_BOT_TOKEN`, `TELEGRAM_CUSTOMER_BOT_TOKEN` — @BotFather → /newbot.
+- `TELEGRAM_WEBHOOK_SECRET` — any random string (also passed to `setWebhook`).
+- `OWNER_TELEGRAM_IDS` — numeric Telegram user id from @userinfobot.
+- `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` — Razorpay dashboard → API keys (test mode).
+- `RAZORPAY_WEBHOOK_SECRET` — Razorpay dashboard → Webhooks (same value there).
+- `BUSINESS_ID`, `BUSINESS_NAME` — your business; keep `RAZORPAY_TEST_MODE=true`.
+- `METRICS_BASIC_AUTH` — optional `user:pass` protecting `/metrics`.
+- `SENTRY_DSN` — optional Sentry project DSN.
+
 ```bash
 cp .env.example .env
-# edit .env — required values and where they come from:
-#   DATABASE_URL               postgresql+asyncpg://wrang:<password>@localhost:5433/wrang
-#   SARVAM_API_KEY             https://dashboard.sarvam.ai → API keys
-#   TELEGRAM_OWNER_BOT_TOKEN   @BotFather on Telegram → /newbot (owner bot)
-#   TELEGRAM_CUSTOMER_BOT_TOKEN @BotFather → /newbot (customer/shop bot)
-#   TELEGRAM_WEBHOOK_SECRET    any random string (also passed to setWebhook)
-#   OWNER_TELEGRAM_IDS         numeric Telegram user id from @userinfobot
-#   RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET  Razorpay dashboard → API keys (test mode)
-#   RAZORPAY_WEBHOOK_SECRET    Razorpay dashboard → Webhooks (same value there)
-#   BUSINESS_ID / BUSINESS_NAME your business; RAZORPAY_TEST_MODE=true
-#   METRICS_BASIC_AUTH         optional user:pass protecting /metrics
-#   SENTRY_DSN                 optional Sentry project DSN
 uv sync --all-groups
-docker compose up -d --build
-# If an earlier attempt bound 5432 or left a dirty local DB, recreate cleanly (wipes pgdata):
-# docker compose down -v && docker compose up -d --build
+scripts/local_up.sh
 uv run alembic upgrade head
 uv run python -m scripts.seed
-cloudflared tunnel --url http://localhost:8000   # Quick Tunnel; leave running, copy URL
+uv run python scripts/doctor.py
+```
+
+Start the Quick Tunnel in its own terminal and leave it running:
+
+```bash
+cloudflared tunnel --url http://localhost:8000
+```
+
+Install launchd supervision (Docker + daily backup; Quick Tunnel stays manual):
+
+```bash
 scripts/install_launchd.sh --quick-tunnel
+```
+
+If an earlier attempt bound 5432 or left a dirty local DB, recreate the volume first
+(destructive: wipes local pgdata; never run against pilot data):
+
+```bash
+docker compose down -v
+docker compose up -d --build
 ```
 
 `install_launchd.sh --quick-tunnel` runs `docker compose up` under launchd with
@@ -102,6 +132,7 @@ scripts/install_launchd.sh --quick-tunnel
 `cloudflared tunnel --url http://localhost:8000` in its own terminal (or use a Named
 Tunnel and plain `scripts/install_launchd.sh`, which supervises `cloudflared tunnel run`).
 Host Postgres is exposed on port **5433**; inside Compose the app uses `db:5432`.
+Stop the stack with `scripts/local_down.sh`.
 
 ### Razorpay webhook setup
 
@@ -123,16 +154,25 @@ Webhooks → the endpoint's event log, and locally in `/tmp/wrang-pilot.log`,
 
 The app uses webhook mode with fixed routes (the bot token is **not** in the URL path):
 
+Owner bot:
+
 ```bash
-# Owner bot
 curl -X POST "https://api.telegram.org/bot$TELEGRAM_OWNER_BOT_TOKEN/setWebhook" \
   -H 'content-type: application/json' \
   -d '{"url":"https://<quick-tunnel-url>/webhooks/telegram/owner","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
-# Customer bot
+```
+
+Customer bot:
+
+```bash
 curl -X POST "https://api.telegram.org/bot$TELEGRAM_CUSTOMER_BOT_TOKEN/setWebhook" \
   -H 'content-type: application/json' \
   -d '{"url":"https://<quick-tunnel-url>/webhooks/telegram/customer","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
-# Check
+```
+
+Check:
+
+```bash
 curl -s "https://api.telegram.org/bot$TELEGRAM_OWNER_BOT_TOKEN/getWebhookInfo"
 ```
 
@@ -149,10 +189,11 @@ Run every morning (five commands):
 ```bash
 launchctl list | grep wrang
 curl -s https://<quick-tunnel-url>/health | jq
-# Razorpay dashboard → Webhooks → check for failed deliveries in the last 24h
 ls -lt ~/wrang-backups | head -3
 docker compose ps
 ```
+
+Also check the Razorpay dashboard → Webhooks for failed deliveries in the last 24h.
 
 `/health` returns 200 with `db:"ok"`, `sarvam:"ok|unknown|unreachable"`,
 `razorpay_webhook_seen_last_hour` and `business_id`; 503 if the DB probe fails.
@@ -214,12 +255,17 @@ supported in the pilot; accountant is out of scope).
 
 With a public HTTPS tunnel pointing at port 8000:
 
+Owner bot:
+
 ```bash
-# Owner bot
 curl -X POST "https://api.telegram.org/bot$TELEGRAM_OWNER_BOT_TOKEN/setWebhook" \
   -H 'content-type: application/json' \
   -d '{"url":"https://<host>/webhooks/telegram/owner","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
-# Customer bot
+```
+
+Customer bot:
+
+```bash
 curl -X POST "https://api.telegram.org/bot$TELEGRAM_CUSTOMER_BOT_TOKEN/setWebhook" \
   -H 'content-type: application/json' \
   -d '{"url":"https://<host>/webhooks/telegram/customer","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
@@ -334,8 +380,10 @@ scripts load `.env` from the repo root and must be run from the repo root.
 
 ```bash
 scripts/backup.sh
-# writes ~/wrang-backups/wrang-YYYYMMDD-HHMMSS.sql.gz (BACKUP_DIR / BACKUP_RETAIN_DAYS respected)
 ```
+
+Writes `~/wrang-backups/wrang-YYYYMMDD-HHMMSS.sql.gz` (`BACKUP_DIR` and
+`BACKUP_RETAIN_DAYS` respected).
 
 The script fails if `pg_dump` errors or the gzipped file is under 1 KB, and deletes
 `wrang-*.sql.gz` files older than `BACKUP_RETAIN_DAYS` (default 7).
@@ -343,9 +391,15 @@ The script fails if `pg_dump` errors or the gzipped file is under 1 KB, and dele
 Restore (interactive confirmation prompts for the DB name; `--yes` is required when
 stdin is not a TTY):
 
+Interactive confirmation:
+
 ```bash
 scripts/restore.sh ~/wrang-backups/wrang-20261217-060000.sql.gz --target-db wrang
-# or:
+```
+
+Non-interactive (`--yes`):
+
+```bash
 scripts/restore.sh ~/wrang-backups/wrang-20261217-060000.sql.gz --target-db wrang --yes
 ```
 
@@ -373,9 +427,15 @@ runs `scripts/backup.sh` daily at `BACKUP_HOUR` (logs to `/tmp/wrang-backup.log`
 Install (checks macOS, `cloudflared`, `docker`, `uv`; prompts for repo path, tunnel name
 and backup hour, then loads both agents into `~/Library/LaunchAgents`):
 
+Named tunnel:
+
 ```bash
 scripts/install_launchd.sh
-# Quick Tunnel (no named tunnel): skips cloudflared and prints the manual command
+```
+
+Quick Tunnel (no named tunnel; skips cloudflared and prints the manual command):
+
+```bash
 scripts/install_launchd.sh --quick-tunnel
 ```
 

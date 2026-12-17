@@ -7,6 +7,7 @@ Complete every item **before** onboarding the first wholesaler. Machine-specific
 - [ ] `cloudflared tunnel --url http://localhost:8000` running; copy the printed `https://<random>.trycloudflare.com` URL (it rotates on every restart)
 - [ ] `uv run alembic upgrade head` — no errors
 - [ ] `uv run python -m scripts.seed` (same as running `scripts/seed.py`; `-m` keeps `app` importable) — 15 shops, 50 invoices seeded
+- [ ] `uv run python scripts/doctor.py` — host DB (localhost:5433) connects and `/health` reports `db:"ok"`
 - [ ] `docker compose exec -T db psql -U wrang -d wrang -c "select count(*) from shops; select count(*) from invoices;"` → 15, 50 (host port is 5433; host-side psql: `psql -h localhost -p 5433 -U wrang -d wrang`)
 - [ ] `launchctl list | grep wrang` shows both plists (`com.wrang.pilot`, `com.wrang.backup`)
 - [ ] `curl -s https://<quick-tunnel-url>/health | jq` → `db:"ok"`, `sarvam:"ok"` (paste the current Quick Tunnel URL; send one bot message first if Sarvam was never called, then retry within 5 min)
