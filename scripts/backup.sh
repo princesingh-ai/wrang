@@ -21,7 +21,7 @@ POSTGRES_DB="${POSTGRES_DB:-wrang}"
 mkdir -p "$BACKUP_DIR"
 OUT="$BACKUP_DIR/wrang-$(date +%Y%m%d-%H%M%S).sql.gz"
 
-if ! docker compose exec -T "$POSTGRES_SERVICE" pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" \
+if ! docker compose exec -T "$POSTGRES_SERVICE" pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
   | gzip > "$OUT"; then
   rm -f "$OUT"
   echo "backup failed: pg_dump error" >&2

@@ -13,7 +13,8 @@ fi
 
 POSTGRES_SERVICE="${POSTGRES_SERVICE:-db}"
 POSTGRES_USER="${POSTGRES_USER:-wrang}"
-TARGET_DB="${POSTGRES_DB:-wrang}"
+POSTGRES_DB="${POSTGRES_DB:-wrang}"
+TARGET_DB="$POSTGRES_DB"
 YES=0
 
 if [ $# -lt 1 ]; then
@@ -70,7 +71,7 @@ if [ "$YES" -ne 1 ]; then
 fi
 
 echo "restoring $BACKUP_FILE into database $TARGET_DB via service $POSTGRES_SERVICE"
-docker compose exec -T "$POSTGRES_SERVICE" psql -U "$POSTGRES_USER" -d postgres \
+docker compose exec -T "$POSTGRES_SERVICE" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
   -v ON_ERROR_STOP=1 -c \
   "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$TARGET_DB' AND pid <> pg_backend_pid();" \
   >/dev/null
