@@ -33,3 +33,14 @@ def test_before_send_passes_errors_that_matter():
 
     network = SarvamError("sarvam failed after 3 attempts: ConnectError")
     assert before_send(_event(), {"exc_info": (SarvamError, network, None)}) is not None
+
+
+def test_payment_failed_dropped_but_sarvam_5xx_and_network_kept():
+    assert before_send(_event("Razorpay payment.failed event"), {}) is None
+    messages = (
+        "sarvam error 503: upstream unavailable",
+        "sarvam failed after 3 attempts: ConnectError",
+    )
+    for message in messages:
+        exc = SarvamError(message)
+        assert before_send(_event(), {"exc_info": (SarvamError, exc, None)}) is not None

@@ -57,10 +57,11 @@ render "$TEMPLATE_DIR/com.wrang.backup.plist.template" "$BACKUP_PLIST"
 plutil -lint "$PILOT_PLIST" >/dev/null
 plutil -lint "$BACKUP_PLIST" >/dev/null
 
-launchctl unload "$PILOT_PLIST" 2>/dev/null || true
-launchctl unload "$BACKUP_PLIST" 2>/dev/null || true
-launchctl load "$PILOT_PLIST"
-launchctl load "$BACKUP_PLIST"
+DOMAIN="gui/$(id -u)"
+launchctl bootout "$DOMAIN/com.wrang.pilot" 2>/dev/null || true
+launchctl bootout "$DOMAIN/com.wrang.backup" 2>/dev/null || true
+launchctl bootstrap "$DOMAIN" "$PILOT_PLIST"
+launchctl bootstrap "$DOMAIN" "$BACKUP_PLIST"
 
 echo "loaded com.wrang.pilot and com.wrang.backup"
 echo "logs: /tmp/wrang-pilot.log /tmp/wrang-pilot.err /tmp/wrang-backup.log /tmp/wrang-backup.err"

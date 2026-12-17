@@ -115,8 +115,9 @@ docker compose ps
 
 ### Known limits (be blunt)
 
-- Mac sleep = pilot down. `caffeinate -dims` is loaded by launchd, but closing the lid
-  or losing power still takes everything offline.
+- Mac sleep = pilot down. `caffeinate -dims` does not prevent lid-closed sleep on
+  battery; the pilot Mac stays open and plugged in, and losing power still takes
+  everything offline.
 - Single-node Postgres in a Docker volume, no HA, no auto-scaling, no failover.
 - If the laptop dies, the pilot is down until restored from the latest backup.
 - **Do not onboard a paying customer until migrated to a VPS.**
@@ -303,7 +304,9 @@ scripts/restore.sh ~/wrang-backups/wrang-20261217-060000.sql.gz --target-db wran
 ```
 
 The restore script terminates connections to the target DB, drops and recreates it,
-then loads the gzip. Verify after restore:
+then loads the gzip. `--target-db DBNAME` selects the destination database (default
+`wrang`); the target DB is dropped/recreated before restore, so point it at the intended
+database. Verify after restore:
 
 ```bash
 docker compose exec -T app uv run alembic current
@@ -334,8 +337,10 @@ Verify both agents are loaded:
 launchctl list | grep wrang
 ```
 
-Inspect logs with `tail -f /tmp/wrang-pilot.log /tmp/wrang-pilot.err`. Remove both
-agents with:
+Troubleshooting: if `launchctl bootstrap` says "already loaded", run
+`launchctl bootout gui/$(id -u)/com.wrang.pilot` (and `com.wrang.backup`) and retry; if it
+reports "bad ownership", `chmod 644` the plist in `~/Library/LaunchAgents/`. Inspect logs
+with `tail -f /tmp/wrang-pilot.log /tmp/wrang-pilot.err`. Remove both agents with:
 
 ```bash
 scripts/uninstall_launchd.sh
