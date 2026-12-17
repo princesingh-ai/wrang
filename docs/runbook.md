@@ -143,3 +143,37 @@ reason.
   for debugging.
 - **Rollback** — `alembic downgrade -1` reverts the latest migration; the pilot has no
   destructive data migrations. Keep `.env` and the Postgres volume backed up locally.
+
+## Backup & restore
+
+Backups use `pg_dump` from the Compose Postgres service (`db`/`wrang`/`wrang`; override
+with `POSTGRES_SERVICE`, `POSTGRES_USER`, `POSTGRES_DB` if your compose differs). Both
+scripts load `.env` from the repo root and must be run from the repo root.
+
+```bash
+scripts/backup.sh
+# writes ~/wrang-backups/wrang-YYYYMMDD-HHMMSS.sql.gz (BACKUP_DIR / BACKUP_RETAIN_DAYS respected)
+```
+
+The script fails if `pg_dump` errors or the gzipped file is under 1 KB, and deletes
+`wrang-*.sql.gz` files older than `BACKUP_RETAIN_DAYS` (default 7).
+
+Restore (interactive confirmation prompts for the DB name; `--yes` is required when
+stdin is not a TTY):
+
+```bash
+scripts/restore.sh ~/wrang-backups/wrang-20261217-060000.sql.gz --target-db wrang
+# or:
+scripts/restore.sh ~/wrang-backups/wrang-20261217-060000.sql.gz --target-db wrang --yes
+```
+
+The restore script terminates connections to the target DB, drops and recreates it,
+then loads the gzip. Verify after restore:
+
+```bash
+docker compose exec -T app uv run alembic current
+docker compose exec -T db psql -U wrang -d wrang -c "select count(*) from invoices;"
+```
+
+Schedule daily backups with launchd (rendered by `scripts/install_launchd.sh`, default
+06:00; see "Process supervision (launchd)" below).
