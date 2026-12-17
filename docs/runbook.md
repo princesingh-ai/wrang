@@ -3,20 +3,55 @@
 ## Local Mac pilot
 
 Pilot runs on a single MacBook: Docker Compose (app + Postgres + Caddy) on port 8000,
-exposed through a Cloudflare named tunnel. Everything below is copy-pasteable; replace
-`wrang.<yourdomain>` with your hostname.
+exposed through a Cloudflare Quick Tunnel (or a Named Tunnel if you have a domain).
+Everything below is copy-pasteable.
 
 ### Prerequisites
 
 - macOS 13+.
 - Docker Desktop with at least 4 GB RAM allocated (Settings → Resources).
 - `cloudflared` and `uv` installed (`brew install cloudflared uv`).
-- A domain added to Cloudflare (needed for the named tunnel).
+- A Cloudflare domain/zone is **optional** and only needed for a stable Named Tunnel;
+  Quick Tunnel needs no domain.
 
-### One-time setup
+### Troubleshooting
+
+- **`bind: address already in use` on 5432** — On macOS, EDB PostgreSQL 18
+  (`/Library/PostgreSQL/18/bin/postgres`) is often already bound to 5432 and is not
+  managed by Homebrew. Wrang ships with host port **5433** for the Postgres container;
+  do not change it back to 5432. If you prefer 5432 and are sure it's free, verify with
+  `sudo lsof -nP -iTCP:5432 -sTCP:LISTEN` before mapping.
+- **`password authentication failed for user "wrang"`** — the `db` container likely never
+  started (usually the 5432 conflict), so host commands (`alembic`, `seed`, `scripts/*.sh`)
+  reached the Mac's EDB PostgreSQL 18 instead. Keep the host `DATABASE_URL` on
+  `localhost:5433`; the app container always uses `db:5432` on the Docker network.
+
+### Quick Tunnel (no domain required)
 
 ```bash
-brew install cloudflared uv
+cloudflared tunnel --url http://localhost:8000
+```
+
+It prints `https://<random>.trycloudflare.com`. That URL is what Telegram and Razorpay
+webhooks point at.
+
+> **Quick Tunnel URLs rotate.** Every restart of `cloudflared` produces a new hostname.
+> After each restart you must:
+> 1. Re-run the two `setWebhook` commands with the new URL.
+> 2. Update the Razorpay webhook endpoint URL in the Razorpay dashboard.
+>
+> Named tunnels (stable URL) require adding a domain/zone to your Cloudflare account
+> first. If you have no domain, use Quick Tunnel and accept the URL rotation during the
+> pilot.
+
+`scripts/install_launchd.sh --quick-tunnel` supervises Docker Compose and the daily backup
+only; run `cloudflared tunnel --url http://localhost:8000` manually in a terminal and
+keep it running. Without `--quick-tunnel`, `install_launchd.sh` requires a
+`CLOUDFLARED_TUNNEL` value and only works for a **named** tunnel.
+
+### Named Tunnel (requires a Cloudflare zone)
+
+```bash
 cloudflared tunnel login
 cloudflared tunnel create wrang-pilot
 cloudflared tunnel route dns wrang-pilot wrang.<yourdomain>
@@ -41,6 +76,7 @@ both need your Cloudflare login.
 ```bash
 cp .env.example .env
 # edit .env — required values and where they come from:
+#   DATABASE_URL               postgresql+asyncpg://wrang:<password>@localhost:5433/wrang
 #   SARVAM_API_KEY             https://dashboard.sarvam.ai → API keys
 #   TELEGRAM_OWNER_BOT_TOKEN   @BotFather on Telegram → /newbot (owner bot)
 #   TELEGRAM_CUSTOMER_BOT_TOKEN @BotFather → /newbot (customer/shop bot)
@@ -53,21 +89,26 @@ cp .env.example .env
 #   SENTRY_DSN                 optional Sentry project DSN
 uv sync --all-groups
 docker compose up -d --build
+# If an earlier attempt bound 5432 or left a dirty local DB, recreate cleanly (wipes pgdata):
+# docker compose down -v && docker compose up -d --build
 uv run alembic upgrade head
 uv run python -m scripts.seed
-cloudflared tunnel run wrang-pilot   # quick manual check; Ctrl+C after confirming
-scripts/install_launchd.sh
+cloudflared tunnel --url http://localhost:8000   # Quick Tunnel; leave running, copy URL
+scripts/install_launchd.sh --quick-tunnel
 ```
 
-`install_launchd.sh` runs `docker compose up` + `cloudflared tunnel run` under launchd
-with `caffeinate -dims`, and schedules the daily backup. Stop any manual `cloudflared`
-process before loading it.
+`install_launchd.sh --quick-tunnel` runs `docker compose up` under launchd with
+`caffeinate -dims` and schedules the daily backup, skipping cloudflared. Run
+`cloudflared tunnel --url http://localhost:8000` in its own terminal (or use a Named
+Tunnel and plain `scripts/install_launchd.sh`, which supervises `cloudflared tunnel run`).
+Host Postgres is exposed on port **5433**; inside Compose the app uses `db:5432`.
 
 ### Razorpay webhook setup
 
 In Razorpay dashboard → Settings → Webhooks → Add endpoint:
 
-- URL: `https://wrang.<yourdomain>/webhooks/razorpay`
+- URL: `https://<quick-tunnel-url>/webhooks/razorpay` (paste the current Quick Tunnel
+  URL, or `https://wrang.<yourdomain>` for a Named Tunnel)
 - Secret: same random string as `RAZORPAY_WEBHOOK_SECRET` in `.env`
 - Events: `payment.captured`, `payment.failed`, `payment_link.paid`, `order.paid`,
   `refund.processed`
@@ -86,17 +127,20 @@ The app uses webhook mode with fixed routes (the bot token is **not** in the URL
 # Owner bot
 curl -X POST "https://api.telegram.org/bot$TELEGRAM_OWNER_BOT_TOKEN/setWebhook" \
   -H 'content-type: application/json' \
-  -d '{"url":"https://wrang.<yourdomain>/webhooks/telegram/owner","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
+  -d '{"url":"https://<quick-tunnel-url>/webhooks/telegram/owner","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
 # Customer bot
 curl -X POST "https://api.telegram.org/bot$TELEGRAM_CUSTOMER_BOT_TOKEN/setWebhook" \
   -H 'content-type: application/json' \
-  -d '{"url":"https://wrang.<yourdomain>/webhooks/telegram/customer","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
+  -d '{"url":"https://<quick-tunnel-url>/webhooks/telegram/customer","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
 # Check
 curl -s "https://api.telegram.org/bot$TELEGRAM_OWNER_BOT_TOKEN/getWebhookInfo"
 ```
 
-Each bot needs the human to open it and tap `/start` once before Telegram delivers
-messages. Map shop chats by updating `shops.telegram_chat_id` from placeholder seed ids.
+Replace `<quick-tunnel-url>` with the URL printed by `cloudflared tunnel --url` (or your
+Named Tunnel hostname). Quick Tunnel restarts change the hostname, so re-run both
+`setWebhook` commands after every restart. Each bot needs the human to open it and tap
+`/start` once before Telegram delivers messages. Map shop chats by updating
+`shops.telegram_chat_id` from placeholder seed ids.
 
 ### Daily health check
 
@@ -104,7 +148,7 @@ Run every morning (five commands):
 
 ```bash
 launchctl list | grep wrang
-curl -s https://wrang.<yourdomain>/health | jq
+curl -s https://<quick-tunnel-url>/health | jq
 # Razorpay dashboard → Webhooks → check for failed deliveries in the last 24h
 ls -lt ~/wrang-backups | head -3
 docker compose ps
@@ -123,13 +167,15 @@ docker compose ps
 - **Do not onboard a paying customer until migrated to a VPS.**
 - VPS migration path (no code changes): install Docker + cloudflared on the VPS, copy
   the repo and `.env`, start the same `docker compose up -d --build`, restore the latest
-  backup if needed, and point the same named `wrang-pilot` cloudflared tunnel at the VPS
-  (`cloudflared tunnel run wrang-pilot` with the same credentials).
+  backup if needed, and point a Named Tunnel (or a fresh Quick Tunnel) at the VPS. A
+  Named Tunnel needs a Cloudflare zone; Quick Tunnel works without one but rotates URLs.
 
 ### Recovery playbook
 
-- **Webhook down / payments not updating**: check the tunnel with
-  `cloudflared tunnel info wrang-pilot` and the app with
+- **Webhook down / payments not updating**: for Quick Tunnel check the terminal running
+  `cloudflared tunnel --url http://localhost:8000` (if it restarted, re-run Telegram
+  `setWebhook` and update the Razorpay endpoint URL to the new hostname); for Named
+  Tunnel check `cloudflared tunnel info wrang-pilot`. Check the app with
   `docker compose logs app --tail 100`; fix the tunnel/app, then re-send the missed event
   from the Razorpay dashboard (Webhooks → event → Resend).
 - **DB corrupted / bad data**: stop writes (`docker compose stop app`), restore with
@@ -329,6 +375,8 @@ and backup hour, then loads both agents into `~/Library/LaunchAgents`):
 
 ```bash
 scripts/install_launchd.sh
+# Quick Tunnel (no named tunnel): skips cloudflared and prints the manual command
+scripts/install_launchd.sh --quick-tunnel
 ```
 
 Verify both agents are loaded:
