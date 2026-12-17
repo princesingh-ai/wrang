@@ -1,5 +1,140 @@
 # Runbook — Telegram collections pilot
 
+## Local Mac pilot
+
+Pilot runs on a single MacBook: Docker Compose (app + Postgres + Caddy) on port 8000,
+exposed through a Cloudflare named tunnel. Everything below is copy-pasteable; replace
+`wrang.<yourdomain>` with your hostname.
+
+### Prerequisites
+
+- macOS 13+.
+- Docker Desktop with at least 4 GB RAM allocated (Settings → Resources).
+- `cloudflared` and `uv` installed (`brew install cloudflared uv`).
+- A domain added to Cloudflare (needed for the named tunnel).
+
+### One-time setup
+
+```bash
+brew install cloudflared uv
+cloudflared tunnel login
+cloudflared tunnel create wrang-pilot
+cloudflared tunnel route dns wrang-pilot wrang.<yourdomain>
+
+# write ~/.cloudflared/config.yml
+cat > ~/.cloudflared/config.yml <<'YAML'
+tunnel: wrang-pilot
+credentials-file: /Users/<your-user>/.cloudflared/<tunnel-uuid>.json
+ingress:
+  - hostname: wrang.<yourdomain>
+    service: http://localhost:8000
+  - service: http_status:404
+YAML
+```
+
+Replace `<tunnel-uuid>.json` with the file printed by `cloudflared tunnel create
+wrang-pilot` (in `~/.cloudflared/`). Do not automate `cloudflared tunnel login` or DNS —
+both need your Cloudflare login.
+
+### First run
+
+```bash
+cp .env.example .env
+# edit .env — required values and where they come from:
+#   SARVAM_API_KEY             https://dashboard.sarvam.ai → API keys
+#   TELEGRAM_OWNER_BOT_TOKEN   @BotFather on Telegram → /newbot (owner bot)
+#   TELEGRAM_CUSTOMER_BOT_TOKEN @BotFather → /newbot (customer/shop bot)
+#   TELEGRAM_WEBHOOK_SECRET    any random string (also passed to setWebhook)
+#   OWNER_TELEGRAM_IDS         numeric Telegram user id from @userinfobot
+#   RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET  Razorpay dashboard → API keys (test mode)
+#   RAZORPAY_WEBHOOK_SECRET    Razorpay dashboard → Webhooks (same value there)
+#   BUSINESS_ID / BUSINESS_NAME your business; RAZORPAY_TEST_MODE=true
+#   METRICS_BASIC_AUTH         optional user:pass protecting /metrics
+#   SENTRY_DSN                 optional Sentry project DSN
+uv sync --all-groups
+docker compose up -d --build
+uv run alembic upgrade head
+uv run python -m scripts.seed
+cloudflared tunnel run wrang-pilot   # quick manual check; Ctrl+C after confirming
+scripts/install_launchd.sh
+```
+
+`install_launchd.sh` runs `docker compose up` + `cloudflared tunnel run` under launchd
+with `caffeinate -dims`, and schedules the daily backup. Stop any manual `cloudflared`
+process before loading it.
+
+### Razorpay webhook setup
+
+In Razorpay dashboard → Settings → Webhooks → Add endpoint:
+
+- URL: `https://wrang.<yourdomain>/webhooks/razorpay`
+- Secret: same random string as `RAZORPAY_WEBHOOK_SECRET` in `.env`
+- Events: `payment.captured`, `payment.failed`, `payment_link.paid`, `order.paid`,
+  `refund.processed`
+
+Test from the dashboard: create a ₹1 payment link in test mode, pay with
+`success@razorpay`, then open the webhook entry and use **Resend** to replay the event
+(duplicates must be ignored). Failures and response codes appear in Razorpay dashboard →
+Webhooks → the endpoint's event log, and locally in `/tmp/wrang-pilot.log`,
+`/tmp/wrang-pilot.err`, and the `audit_log` table.
+
+### Telegram webhook setup
+
+The app uses webhook mode with fixed routes (the bot token is **not** in the URL path):
+
+```bash
+# Owner bot
+curl -X POST "https://api.telegram.org/bot$TELEGRAM_OWNER_BOT_TOKEN/setWebhook" \
+  -H 'content-type: application/json' \
+  -d '{"url":"https://wrang.<yourdomain>/webhooks/telegram/owner","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
+# Customer bot
+curl -X POST "https://api.telegram.org/bot$TELEGRAM_CUSTOMER_BOT_TOKEN/setWebhook" \
+  -H 'content-type: application/json' \
+  -d '{"url":"https://wrang.<yourdomain>/webhooks/telegram/customer","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
+# Check
+curl -s "https://api.telegram.org/bot$TELEGRAM_OWNER_BOT_TOKEN/getWebhookInfo"
+```
+
+Each bot needs the human to open it and tap `/start` once before Telegram delivers
+messages. Map shop chats by updating `shops.telegram_chat_id` from placeholder seed ids.
+
+### Daily health check
+
+Run every morning (five commands):
+
+```bash
+launchctl list | grep wrang
+curl -s https://wrang.<yourdomain>/health | jq
+# Razorpay dashboard → Webhooks → check for failed deliveries in the last 24h
+ls -lt ~/wrang-backups | head -3
+docker compose ps
+```
+
+`/health` returns 200 with `db:"ok"`, `sarvam:"ok|unknown|unreachable"`,
+`razorpay_webhook_seen_last_hour` and `business_id`; 503 if the DB probe fails.
+
+### Known limits (be blunt)
+
+- Mac sleep = pilot down. `caffeinate -dims` is loaded by launchd, but closing the lid
+  or losing power still takes everything offline.
+- Single-node Postgres in a Docker volume, no HA, no auto-scaling, no failover.
+- If the laptop dies, the pilot is down until restored from the latest backup.
+- **Do not onboard a paying customer until migrated to a VPS.**
+- VPS migration path (no code changes): install Docker + cloudflared on the VPS, copy
+  the repo and `.env`, start the same `docker compose up -d --build`, restore the latest
+  backup if needed, and point the same named `wrang-pilot` cloudflared tunnel at the VPS
+  (`cloudflared tunnel run wrang-pilot` with the same credentials).
+
+### Recovery playbook
+
+- **Webhook down / payments not updating**: check the tunnel with
+  `cloudflared tunnel info wrang-pilot` and the app with
+  `docker compose logs app --tail 100`; fix the tunnel/app, then re-send the missed event
+  from the Razorpay dashboard (Webhooks → event → Resend).
+- **DB corrupted / bad data**: stop writes (`docker compose stop app`), restore with
+  `scripts/restore.sh ~/wrang-backups/<file>.sql.gz --target-db wrang`, then confirm with
+  `docker compose exec -T app uv run alembic current` and `docker compose start app`.
+
 ## 1. One-time setup
 
 1. Fill `.env` locally (never commit it):
@@ -26,7 +161,7 @@ supported in the pilot; accountant is out of scope).
   (or `docker compose up --build`, which also starts Caddy on port 8080).
 - The scheduler sends the daily summary at `DAILY_SUMMARY_HOUR_IST` (default 09:00
   IST) to all owners of `BUSINESS_ID`.
-- `/health` returns `{"status":"ok","env":...}`.
+- `/health` returns JSON (`db`, `sarvam`, `razorpay_webhook_seen_last_hour`, `business_id`); see "Local Mac pilot" above.
 
 ## 3. Telegram webhooks
 
