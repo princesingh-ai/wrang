@@ -28,6 +28,7 @@ from app.models import (
     Shop,
 )
 from app.models.db import session_scope
+from app.obs.sentry import set_scope_tags
 
 VALID_INTENTS = {
     "promise_pay",
@@ -201,6 +202,7 @@ async def handle_customer_message(
 ) -> dict:
     settings = get_settings()
     bid = business_id or settings.business_id
+    set_scope_tags(business_id=bid, channel="customer")
     chat_id = str(inbound.chat_id)
     text = (inbound.text or "").strip()
 

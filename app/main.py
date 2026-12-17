@@ -8,9 +8,11 @@ from app.config import get_settings
 from app.core.scheduler import create_scheduler
 from app.mcp_client import MCPClient
 from app.obs.logging import setup_logging
+from app.obs.sentry import init_sentry
 
 setup_logging()
 settings = get_settings()
+init_sentry(settings)
 
 
 @asynccontextmanager

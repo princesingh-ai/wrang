@@ -9,6 +9,7 @@ import httpx
 
 from app.config import Settings, get_settings
 from app.obs.logging import log_event
+from app.obs.sentry import set_scope_tags
 
 
 class SarvamError(RuntimeError):
@@ -51,6 +52,9 @@ class SarvamClient:
         attempts: int = 3,
         prompt_version: str = "unknown",
     ) -> str:
+        set_scope_tags(
+            business_id=self.settings.business_id, prompt_version=prompt_version
+        )
         started = time.perf_counter()
         try:
             content = await self._complete(

@@ -13,6 +13,7 @@ from app.llm.orchestrator_loop import run_owner_loop
 from app.models import Business, Campaign, Interaction
 from app.models.db import session_scope
 from app.obs.logging import log_event
+from app.obs.sentry import set_scope_tags
 
 APPROVE_WORDS = {"approve", "approved", "haan", "ha", "yes", "ok", "ok approve"}
 REJECT_WORDS = {"reject", "rejected", "cancel", "no", "nahi"}
@@ -53,6 +54,7 @@ async def handle_owner_message(
 ) -> dict:
     settings = get_settings()
     bid = business_id or settings.business_id
+    set_scope_tags(business_id=bid, channel="owner")
     text = (inbound.text or "").strip()
     chat_id = str(inbound.chat_id)
     sender_id = str(inbound.sender_id)

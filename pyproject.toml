@@ -18,6 +18,7 @@ dependencies = [
     "openpyxl>=3.1",
     "apscheduler>=3.10",
     "python-multipart>=0.0.12",
+    "sentry-sdk>=3.1.0",
 ]
 
 [dependency-groups]
