@@ -65,35 +65,49 @@ optionally `ngrok`/`cloudflared` for a public webhook tunnel.
 
 ```bash
 uv sync --all-groups
-cp .env.example .env          # fill real secrets locally; never commit .env
+cp .env.example .env
 ```
 
-Start dev Postgres and apply migrations:
+Fill real secrets locally and never commit `.env`. Host commands (`alembic`, `seed`,
+backup/restore) use `DATABASE_URL=postgresql+asyncpg://wrang:<password>@localhost:5433/wrang`
+(host port **5433**; password matches `POSTGRES_PASSWORD`, default `wrang`). The app
+container overrides `DATABASE_URL` to `db:5432` on the Docker network.
+
+Start the full stack (Postgres + app + Caddy) with `scripts/local_up.sh`, apply
+migrations, and seed:
 
 ```bash
-docker compose up -d db
+scripts/local_up.sh
 uv run alembic upgrade head
 uv run python -m scripts.seed
 ```
 
-Run the API (webhooks + daily summary scheduler):
+Stop the stack with `scripts/local_down.sh`. To run only the API on the host (webhooks +
+daily summary scheduler):
 
 ```bash
 uv run uvicorn app.main:app --reload --port 8000
-# full stack with Postgres + Caddy: docker compose up --build
 ```
 
-Check health: `curl http://localhost:8000/health`.
+Check health: `curl http://localhost:8000/health`. Run local preflight checks with
+`uv run python scripts/doctor.py`.
+
+Interactive zsh treats `#` as arguments unless `setopt interactivecomments` is set; use
+the scripts above or plain commands without inline `#` comments.
 
 ### Tests and evals
 
 ```bash
-uv run pytest -q              # isolated SQLite, no external services needed
+uv run pytest -q
 uv run ruff check app mcp_servers scripts tests
-uv run python scripts/eval_owner.py      # 20 owner utterances -> expected tool+args
-uv run python scripts/eval_customer.py   # 15 shop replies -> expected intent
+uv run python scripts/eval_owner.py
+uv run python scripts/eval_customer.py
 uv run python scripts/simulate_customer.py
 ```
+
+Pytest runs on isolated SQLite and needs no external services. `eval_owner.py` covers 20
+owner utterances (expected tool+args); `eval_customer.py` covers 15 shop replies (expected
+intent).
 
 `eval_owner.py` and `eval_customer.py` call Sarvam live and print a pass count; without
 `SARVAM_API_KEY` they print the loaded case count and exit 0. `simulate_customer.py`

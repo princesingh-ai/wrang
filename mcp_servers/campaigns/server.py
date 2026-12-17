@@ -12,6 +12,7 @@ from app.llm.sarvam import SarvamClient
 from app.models import Campaign, CampaignTarget, Interaction, Payment, PaymentLink, Shop
 from app.models.base import utcnow
 from app.models.db import session_scope
+from app.obs.logging import log_event
 from app.services.razorpay_client import RazorpayClient
 from mcp_servers.common.db import audit
 from mcp_servers.common.dispatch import deliver
@@ -333,6 +334,14 @@ async def send_campaign(campaign_id: str) -> dict:
                 entity_type="campaign",
                 entity_id=campaign.id,
                 details={"sent": sent, "failed": failed},
+            )
+            log_event(
+                "campaign_sent",
+                business_id=bid,
+                campaign_id=campaign.id,
+                target_count=len(targets),
+                sent_count=sent,
+                failed_count=failed,
             )
             return ok(sent_count=sent, failed=failed)
     except Exception as exc:  # noqa: BLE001

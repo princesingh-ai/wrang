@@ -28,6 +28,7 @@ from app.models import (
     Shop,
 )
 from app.models.db import session_scope
+from app.obs.sentry import set_scope_tags
 
 VALID_INTENTS = {
     "promise_pay",
@@ -50,7 +51,9 @@ async def _classify(llm: Any, text: str) -> tuple[dict, list[dict]]:
     ]
     parsed = None
     for attempt in range(2):
-        raw = await llm.complete(messages, temperature=0.2)
+        raw = await llm.complete(
+            messages, temperature=0.2, prompt_version=P2_PROMPT_VERSION
+        )
         parsed = parse_json(raw)
         meta.append(
             {
@@ -100,7 +103,9 @@ async def _draft(
         "escalate_reason": classifier.get("intent"),
     }
     try:
-        raw = await llm.complete(messages, temperature=0.5)
+        raw = await llm.complete(
+            messages, temperature=0.5, prompt_version=P3_PROMPT_VERSION
+        )
     except Exception as exc:  # noqa: BLE001
         meta.append(
             {
@@ -197,6 +202,7 @@ async def handle_customer_message(
 ) -> dict:
     settings = get_settings()
     bid = business_id or settings.business_id
+    set_scope_tags(business_id=bid, channel="customer")
     chat_id = str(inbound.chat_id)
     text = (inbound.text or "").strip()
 
