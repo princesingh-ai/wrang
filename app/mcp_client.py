@@ -13,6 +13,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from app.config import get_settings
 from app.obs.logging import log_event
+from app.obs.metrics import record_tool_call
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -144,6 +145,7 @@ class MCPClient:
             except Exception as exc:  # noqa: BLE001
                 error_class = type(exc).__name__
                 result = {"ok": False, "error": f"tool call failed: {exc}"}
+        record_tool_call(tool, bool(result.get("ok")))
         log_event(
             "mcp_tool_call",
             tool=tool,

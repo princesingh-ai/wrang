@@ -9,7 +9,9 @@ import httpx
 
 from app.config import Settings, get_settings
 from app.obs.logging import log_event
+from app.obs.metrics import record_llm_call
 from app.obs.sentry import set_scope_tags
+from app.obs.state import set_sarvam_state
 
 
 class SarvamError(RuntimeError):
@@ -64,6 +66,8 @@ class SarvamClient:
                 attempts=attempts,
             )
         except Exception as exc:
+            set_sarvam_state("unreachable")
+            record_llm_call(prompt_version, False)
             log_event(
                 "llm_call",
                 prompt_version=prompt_version,
@@ -74,6 +78,8 @@ class SarvamClient:
                 error_class=type(exc).__name__,
             )
             raise
+        set_sarvam_state("ok")
+        record_llm_call(prompt_version, True)
         log_event(
             "llm_call",
             prompt_version=prompt_version,

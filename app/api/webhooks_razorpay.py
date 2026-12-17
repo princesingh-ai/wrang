@@ -22,6 +22,7 @@ from app.models import (
 from app.models.base import utcnow
 from app.models.db import session_scope
 from app.obs.logging import log_event
+from app.obs.metrics import record_webhook_event
 from app.services.razorpay_client import RazorpayClient
 from app.services.webhook_verify import sign_webhook_body, verify_webhook_signature
 from mcp_servers.common.ledger_calc import paid_paise_by_invoice
@@ -108,6 +109,7 @@ async def process_event(
         if not await claim_webhook_event(
             s, event_id, payment_id, header_event_id=header_event_id
         ):
+            record_webhook_event(name, "duplicate")
             log_event(
                 "razorpay_webhook",
                 event_id=event_id,
@@ -145,6 +147,7 @@ async def process_event(
                 entity_id=payment_id,
                 details={"amount": to_rupees(parsed["amount_paise"])},
             )
+        record_webhook_event(name, "failed")
         log_event(
             "razorpay_webhook",
             event_id=event_id,
@@ -158,6 +161,7 @@ async def process_event(
 
     if name == "refund.processed":
         result = await _process_refund(event_id, payment_id, parsed)
+        record_webhook_event(name, "refunded")
         log_event(
             "razorpay_webhook",
             event_id=event_id,
@@ -173,6 +177,7 @@ async def process_event(
         return {"ok": True, "ignored": name}
 
     result = await _process_captured(event_id, payment_id, parsed, settings)
+    record_webhook_event(name, "captured")
     log_event(
         "razorpay_webhook",
         event_id=event_id,
@@ -207,6 +212,7 @@ async def _process_captured(event_id: str, payment_id: str, parsed: dict, settin
                 entity_id=existing.id,
                 details={"razorpay_payment_id": payment_id},
             )
+            record_webhook_event("payment.captured", "duplicate")
             log_event(
                 "razorpay_webhook",
                 event_id=event_id,
@@ -490,6 +496,7 @@ async def razorpay_webhook(request: Request, background: BackgroundTasks) -> JSO
     raw = await request.body()
     signature = request.headers.get("X-Razorpay-Signature", "")
     if not verify_webhook_signature(raw, signature, settings.razorpay_webhook_secret):
+        record_webhook_event("unknown", "forged")
         log_event(
             "razorpay_webhook",
             event_id=request.headers.get("x-razorpay-event-id") or "unverified",
