@@ -12,6 +12,7 @@ from app.core.router import owner_for_telegram
 from app.llm.orchestrator_loop import run_owner_loop
 from app.models import Business, Campaign, Interaction
 from app.models.db import session_scope
+from app.obs.logging import log_event
 
 APPROVE_WORDS = {"approve", "approved", "haan", "ha", "yes", "ok", "ok approve"}
 REJECT_WORDS = {"reject", "rejected", "cancel", "no", "nahi"}
@@ -208,10 +209,18 @@ async def handle_owner_message(
 
 
 async def _approve_and_send(
-    mcp: Any, bid: str, chat_id: str, sender_id: str, campaign_id: str
+    mcp: Any, bid: str, chat_id: str, sender_id: str, campaign_id: str, via: str
 ) -> dict:
     async with session_scope() as s:
         res = await record_approval(s, bid, campaign_id, approved_by=sender_id)
+    if res.get("ok"):
+        log_event(
+            "owner_approval",
+            business_id=bid,
+            campaign_id=campaign_id,
+            action="approve",
+            via=via,
+        )
     if not res.get("ok"):
         reply = f"Approve nahi ho paya: {res.get('error', 'unknown error')}"
         await _send_owner(mcp, chat_id, reply)
@@ -268,7 +277,9 @@ async def _handle_action(
     business_name: str,
 ) -> dict:
     if action == "approve":
-        return await _approve_and_send(mcp, bid, chat_id, sender_id, entity_id)
+        return await _approve_and_send(
+            mcp, bid, chat_id, sender_id, entity_id, via="button"
+        )
     if action == "reject":
         async with session_scope() as s:
             campaign = (
@@ -298,6 +309,13 @@ async def _handle_action(
                 )
                 reply = "Campaign reject kar diya gaya."
                 ok = True
+                log_event(
+                    "owner_approval",
+                    business_id=bid,
+                    campaign_id=campaign.id,
+                    action="cancel",
+                    via="button",
+                )
         await _send_owner(mcp, chat_id, reply)
         return {"ok": ok, "reply": reply}
     reply = "Yeh action samajh nahi aaya."
@@ -325,7 +343,9 @@ async def _typed_approve(mcp: Any, bid: str, chat_id: str, sender_id: str) -> di
             await _send_owner(mcp, chat_id, reply)
             return {"ok": False, "reply": reply}
         campaign_id = pending[0].id
-    return await _approve_and_send(mcp, bid, chat_id, sender_id, campaign_id)
+    return await _approve_and_send(
+        mcp, bid, chat_id, sender_id, campaign_id, via="text"
+    )
 
 
 async def _typed_reject(mcp: Any, bid: str, chat_id: str, sender_id: str) -> dict:
@@ -351,5 +371,12 @@ async def _typed_reject(mcp: Any, bid: str, chat_id: str, sender_id: str) -> dic
             entity_id=campaign.id,
         )
         reply = "Campaign reject kar diya gaya."
+        log_event(
+            "owner_approval",
+            business_id=bid,
+            campaign_id=campaign.id,
+            action="cancel",
+            via="text",
+        )
     await _send_owner(mcp, chat_id, reply)
     return {"ok": True, "reply": reply}

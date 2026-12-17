@@ -153,6 +153,8 @@ if __name__ == "__main__":  # pragma: no cover - CLI convenience
         await init_models()
         async with session_scope() as s:
             res = await import_path(s, settings.business_id, sys.argv[1])
-        print(res)
+        from app.obs.logging import log_event
+
+        log_event("ledger_import", **res)
 
     asyncio.run(_main())

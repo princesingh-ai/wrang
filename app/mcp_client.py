@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from app.config import get_settings
+from app.obs.logging import log_event
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -130,14 +132,29 @@ class MCPClient:
         return session
 
     async def call(self, server: str, tool: str, args: dict | None = None) -> dict:
+        args = args or {}
+        started = time.perf_counter()
+        error_class = None
         if tool not in ALLOWED_TOOLS.get(server, set()):
-            return {"ok": False, "error": f"unknown tool {server}.{tool}"}
-        try:
-            session = await self._session(server)
-            result = await session.call_tool(tool, args or {})
-            return _extract_result(result)
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": f"tool call failed: {exc}"}
+            result: dict = {"ok": False, "error": f"unknown tool {server}.{tool}"}
+        else:
+            try:
+                session = await self._session(server)
+                result = _extract_result(await session.call_tool(tool, args))
+            except Exception as exc:  # noqa: BLE001
+                error_class = type(exc).__name__
+                result = {"ok": False, "error": f"tool call failed: {exc}"}
+        log_event(
+            "mcp_tool_call",
+            tool=tool,
+            business_id=self.business_id,
+            shop_id=args.get("shop_id"),
+            campaign_id=args.get("campaign_id"),
+            duration_ms=round((time.perf_counter() - started) * 1000, 2),
+            success=bool(result.get("ok")),
+            error_class=error_class,
+        )
+        return result
 
 
 def _extract_result(result: Any) -> dict:

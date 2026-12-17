@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     business_name: str = "Sharma Wholesale"
     daily_summary_hour_ist: int = 9
 
+    log_level: str = "INFO"
+    log_format: str = "text"
+    sentry_dsn: str = ""
+    metrics_basic_auth: str = ""
+    backup_dir: str = "~/wrang-backups"
+    backup_retain_days: int = 7
+
     @field_validator("owner_telegram_ids", mode="before")
     @classmethod
     def _split_ids(cls, v: object) -> object:

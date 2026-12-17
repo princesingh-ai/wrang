@@ -7,7 +7,9 @@ from app.api.webhooks_telegram import router as telegram_router
 from app.config import get_settings
 from app.core.scheduler import create_scheduler
 from app.mcp_client import MCPClient
+from app.obs.logging import setup_logging
 
+setup_logging()
 settings = get_settings()
 
 

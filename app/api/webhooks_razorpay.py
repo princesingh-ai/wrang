@@ -21,6 +21,7 @@ from app.models import (
 )
 from app.models.base import utcnow
 from app.models.db import session_scope
+from app.obs.logging import log_event
 from app.services.razorpay_client import RazorpayClient
 from app.services.webhook_verify import sign_webhook_body, verify_webhook_signature
 from mcp_servers.common.ledger_calc import paid_paise_by_invoice
@@ -107,6 +108,15 @@ async def process_event(
         if not await claim_webhook_event(
             s, event_id, payment_id, header_event_id=header_event_id
         ):
+            log_event(
+                "razorpay_webhook",
+                event_id=event_id,
+                event_type=name,
+                outcome="duplicate",
+                business_id=parsed.get("notes", {}).get("business_id"),
+                shop_id=parsed.get("notes", {}).get("shop_id"),
+                invoice_id=(_parse_invoice_ids(parsed.get("notes") or {}) or [None])[0],
+            )
             return {"ok": True, "idempotent": True}
         await log_audit(
             s,
@@ -135,15 +145,44 @@ async def process_event(
                 entity_id=payment_id,
                 details={"amount": to_rupees(parsed["amount_paise"])},
             )
+        log_event(
+            "razorpay_webhook",
+            event_id=event_id,
+            event_type=name,
+            outcome="failed",
+            business_id=parsed.get("notes", {}).get("business_id") or settings.business_id,
+            shop_id=parsed.get("notes", {}).get("shop_id"),
+            invoice_id=(_parse_invoice_ids(parsed.get("notes") or {}) or [None])[0],
+        )
         return {"ok": True, "event": name}
 
     if name == "refund.processed":
-        return await _process_refund(event_id, payment_id, parsed)
+        result = await _process_refund(event_id, payment_id, parsed)
+        log_event(
+            "razorpay_webhook",
+            event_id=event_id,
+            event_type=name,
+            outcome="refunded",
+            business_id=parsed.get("notes", {}).get("business_id") or settings.business_id,
+            shop_id=parsed.get("notes", {}).get("shop_id"),
+            invoice_id=(_parse_invoice_ids(parsed.get("notes") or {}) or [None])[0],
+        )
+        return result
 
     if name not in ("payment.captured", "payment_link.paid", "order.paid"):
         return {"ok": True, "ignored": name}
 
-    return await _process_captured(event_id, payment_id, parsed, settings)
+    result = await _process_captured(event_id, payment_id, parsed, settings)
+    log_event(
+        "razorpay_webhook",
+        event_id=event_id,
+        event_type=name,
+        outcome="captured",
+        business_id=parsed.get("notes", {}).get("business_id") or settings.business_id,
+        shop_id=parsed.get("notes", {}).get("shop_id"),
+        invoice_id=(_parse_invoice_ids(parsed.get("notes") or {}) or [None])[0],
+    )
+    return result
 
 
 async def _process_captured(event_id: str, payment_id: str, parsed: dict, settings) -> dict:
@@ -167,6 +206,15 @@ async def _process_captured(event_id: str, payment_id: str, parsed: dict, settin
                 entity_type="payment",
                 entity_id=existing.id,
                 details={"razorpay_payment_id": payment_id},
+            )
+            log_event(
+                "razorpay_webhook",
+                event_id=event_id,
+                event_type="payment.captured",
+                outcome="duplicate",
+                business_id=bid,
+                shop_id=shop_id,
+                invoice_id=(_parse_invoice_ids(notes) or [None])[0],
             )
             return {"ok": True, "idempotent": True}
 
@@ -442,6 +490,12 @@ async def razorpay_webhook(request: Request, background: BackgroundTasks) -> JSO
     raw = await request.body()
     signature = request.headers.get("X-Razorpay-Signature", "")
     if not verify_webhook_signature(raw, signature, settings.razorpay_webhook_secret):
+        log_event(
+            "razorpay_webhook",
+            event_id=request.headers.get("x-razorpay-event-id") or "unverified",
+            event_type="unknown",
+            outcome="forged",
+        )
         return JSONResponse({"ok": False, "error": "invalid signature"}, status_code=400)
     try:
         event = json.loads(raw)
