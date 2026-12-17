@@ -177,3 +177,31 @@ docker compose exec -T db psql -U wrang -d wrang -c "select count(*) from invoic
 
 Schedule daily backups with launchd (rendered by `scripts/install_launchd.sh`, default
 06:00; see "Process supervision (launchd)" below).
+
+## Process supervision (launchd)
+
+`scripts/launchd/com.wrang.pilot.plist.template` runs `caffeinate -dims docker compose up`
+plus `cloudflared tunnel run <tunnel>` with `RunAtLoad` and `KeepAlive` (logs to
+`/tmp/wrang-pilot.log` and `/tmp/wrang-pilot.err`). `com.wrang.backup.plist.template`
+runs `scripts/backup.sh` daily at `BACKUP_HOUR` (logs to `/tmp/wrang-backup.log` and
+`/tmp/wrang-backup.err`).
+
+Install (checks macOS, `cloudflared`, `docker`, `uv`; prompts for repo path, tunnel name
+and backup hour, then loads both agents into `~/Library/LaunchAgents`):
+
+```bash
+scripts/install_launchd.sh
+```
+
+Verify both agents are loaded:
+
+```bash
+launchctl list | grep wrang
+```
+
+Inspect logs with `tail -f /tmp/wrang-pilot.log /tmp/wrang-pilot.err`. Remove both
+agents with:
+
+```bash
+scripts/uninstall_launchd.sh
+```
