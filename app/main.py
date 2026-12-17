@@ -16,7 +16,7 @@ from app.mcp_client import MCPClient
 from app.models import Campaign, PaymentClaim, ProcessedWebhookEvent
 from app.models.base import utcnow
 from app.models.db import session_scope
-from app.obs.logging import setup_logging
+from app.obs.logging import log_event, setup_logging
 from app.obs.metrics import PENDING_CAMPAIGNS, UNVERIFIED_CLAIMS
 from app.obs.sentry import init_sentry
 from app.obs.state import sarvam_state
@@ -44,7 +44,17 @@ app.include_router(telegram_router)
 app.include_router(razorpay_router)
 
 
-async def _db_health() -> tuple[str, int]:
+def _short_error(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {str(exc)[:160]}"
+
+
+def _log_health_db_error(exc: Exception) -> str:
+    message = _short_error(exc)
+    log_event("health_db_error", error_class=type(exc).__name__, message=message)
+    return message
+
+
+async def _db_health() -> tuple[str, int, str | None]:
     try:
         async with session_scope() as s:
             await s.execute(text("SELECT 1"))
@@ -56,20 +66,25 @@ async def _db_health() -> tuple[str, int]:
                     .where(ProcessedWebhookEvent.processed_at >= since)
                 )
             ).scalar_one()
-        return "ok", int(seen)
-    except Exception:  # noqa: BLE001
-        return "error", 0
+        return "ok", int(seen), None
+    except Exception as exc:  # noqa: BLE001
+        return "down", 0, _log_health_db_error(exc)
 
 
 @app.get("/health")
 async def health() -> JSONResponse:
-    db, seen = await _db_health()
-    payload = {
+    try:
+        db, seen, error = await _db_health()
+    except Exception as exc:  # noqa: BLE001
+        db, seen, error = "down", 0, _log_health_db_error(exc)
+    payload: dict[str, object] = {
         "db": db,
         "sarvam": sarvam_state(),
         "razorpay_webhook_seen_last_hour": seen,
         "business_id": settings.business_id,
     }
+    if error is not None:
+        payload["error"] = error
     return JSONResponse(payload, status_code=200 if db == "ok" else 503)
 
 
