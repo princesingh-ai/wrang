@@ -1,23 +1,27 @@
 """Razorpay webhook endpoint + dev simulator. Verification happens before parsing."""
 
+import hashlib
+import html
 import json
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy import select
 
 from app.config import get_settings
 from app.core.audit import log_audit
 from app.core.idempotency import claim_webhook_event
 from app.models import (
+    Business,
     CampaignTarget,
     Invoice,
     Payment,
     PaymentAllocation,
     PaymentClaim,
     PaymentLink,
+    Shop,
 )
 from app.models.base import utcnow
 from app.models.db import session_scope
@@ -490,16 +494,19 @@ def _refresh_status(inv: Invoice, paid_paise: int) -> None:
         inv.status = "open"
 
 
-@router.post("/webhooks/razorpay")
-async def razorpay_webhook(request: Request, background: BackgroundTasks) -> JSONResponse:
+async def ingest_webhook(
+    raw: bytes,
+    signature: str,
+    header_event_id: str | None = None,
+    background: BackgroundTasks | None = None,
+) -> JSONResponse:
+    """Verify signature, parse raw bytes, then process (inline or in background)."""
     settings = get_settings()
-    raw = await request.body()
-    signature = request.headers.get("X-Razorpay-Signature", "")
     if not verify_webhook_signature(raw, signature, settings.razorpay_webhook_secret):
         record_webhook_event("unknown", "forged")
         log_event(
             "razorpay_webhook",
-            event_id=request.headers.get("x-razorpay-event-id") or "unverified",
+            event_id=header_event_id or "unverified",
             event_type="unknown",
             outcome="forged",
         )
@@ -508,9 +515,283 @@ async def razorpay_webhook(request: Request, background: BackgroundTasks) -> JSO
         event = json.loads(raw)
     except json.JSONDecodeError:
         return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
-    header_event_id = request.headers.get("x-razorpay-event-id") or None
-    background.add_task(process_event, event, header_event_id)
-    return JSONResponse({"ok": True})
+    if background is not None:
+        background.add_task(process_event, event, header_event_id)
+        return JSONResponse({"ok": True})
+    result = await process_event(event, header_event_id)
+    return JSONResponse({"ok": True, "result": result})
+
+
+@router.post("/webhooks/razorpay")
+async def razorpay_webhook(request: Request, background: BackgroundTasks) -> JSONResponse:
+    raw = await request.body()
+    return await ingest_webhook(
+        raw,
+        request.headers.get("X-Razorpay-Signature", ""),
+        request.headers.get("x-razorpay-event-id") or None,
+        background,
+    )
+
+
+_SIM_EVENTS = {
+    "payment.captured": "payment.captured",
+    "captured": "payment.captured",
+    "payment.failed": "payment.failed",
+    "failed": "payment.failed",
+    "refund.processed": "refund.processed",
+    "refund": "refund.processed",
+}
+
+
+def _inr(paise: int) -> str:
+    rupees, rem = divmod(max(0, int(paise)), 100)
+    text = str(rupees)
+    if len(text) > 3:
+        head, tail = text[:-3], text[-3:]
+        groups: list[str] = []
+        while len(head) > 2:
+            groups.insert(0, head[-2:])
+            head = head[:-2]
+        if head:
+            groups.insert(0, head)
+        text = ",".join(groups) + "," + tail
+    return f"₹{text}" + (f".{rem:02d}" if rem else "")
+
+
+def _sim_payment_id(link_id: str) -> str:
+    digest = hashlib.sha256(link_id.encode()).hexdigest()[:16]
+    return f"pay_sim_{digest}"
+
+
+def _build_sim_event(link: PaymentLink, link_id: str, event_type: str) -> tuple[dict, str]:
+    event_name = _SIM_EVENTS.get(event_type.strip().lower())
+    if event_name is None:
+        raise ValueError("unsupported event_type")
+    notes = dict(link.notes_json or {})
+    notes.update(
+        {
+            "business_id": link.business_id,
+            "shop_id": link.shop_id,
+            "invoice_ids": json.dumps(list(link.invoice_ids_json or [])),
+            "link_id": link_id,
+        }
+    )
+    if link.campaign_id:
+        notes.setdefault("campaign_id", link.campaign_id)
+    digest = hashlib.sha256(f"{link_id}:{event_name}".encode()).hexdigest()[:16]
+    event_id = f"evt_sim_{digest}"
+    payment_id = _sim_payment_id(link_id)
+    if event_name == "refund.processed":
+        event = {
+            "id": event_id,
+            "event": event_name,
+            "payload": {
+                "refund": {
+                    "entity": {
+                        "id": f"rfnd_sim_{digest}",
+                        "payment_id": payment_id,
+                        "amount": link.amount_paise,
+                        "currency": "INR",
+                        "notes": notes,
+                    }
+                }
+            },
+        }
+    else:
+        failed = event_name == "payment.failed"
+        event = {
+            "id": event_id,
+            "event": event_name,
+            "payload": {
+                "payment": {
+                    "entity": {
+                        "id": payment_id,
+                        "amount": link.amount_paise,
+                        "currency": "INR",
+                        "status": "failed" if failed else "captured",
+                        "method": "upi",
+                        "notes": notes,
+                        "reference_id": link_id,
+                    }
+                }
+            },
+        }
+    return event, event_name
+
+
+def _sim_result_banner(result: str | None) -> str:
+    if result == "captured":
+        return '<p class="banner ok">Payment captured ✅ — return to Telegram/owner console.</p>'
+    if result == "failed":
+        return '<p class="banner bad">Failed ❌ — return to Telegram/owner console.</p>'
+    if result == "refunded":
+        return (
+            '<p class="banner">Refund processed — invoice reopened. '
+            "Return to Telegram/owner console.</p>"
+        )
+    return ""
+
+
+@router.get("/dev/pay/{link_id}", response_class=HTMLResponse)
+async def simulator_checkout(link_id: str, request: Request) -> HTMLResponse:
+    if get_settings().env != "dev":
+        raise HTTPException(status_code=404)
+    async with session_scope() as s:
+        link = (
+            await s.execute(
+                select(PaymentLink).where(PaymentLink.razorpay_link_id == link_id)
+            )
+        ).scalar_one_or_none()
+        if link is None:
+            raise HTTPException(status_code=404)
+        business_name = (
+            await s.execute(select(Business.name).where(Business.id == link.business_id))
+        ).scalar_one_or_none() or link.business_id
+        shop_name = (
+            await s.execute(select(Shop.name).where(Shop.id == link.shop_id))
+        ).scalar_one_or_none() or link.shop_id
+        invoice_rows = (
+            await s.execute(
+                select(Invoice.invoice_no).where(Invoice.id.in_(list(link.invoice_ids_json or [])))
+            )
+        ).scalars().all()
+        payments = (
+            (
+                await s.execute(
+                    select(Payment).where(
+                        Payment.business_id == link.business_id,
+                        Payment.reference_id == link_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        notes = dict(link.notes_json or {})
+        has_captured = any(p.status == "captured" for p in payments)
+        expires = link.expires_at.strftime("%Y-%m-%d %H:%M UTC") if link.expires_at else "—"
+
+    discount_html = ""
+    original = notes.get("original_paise")
+    discount = notes.get("discount_paise")
+    if isinstance(original, int) and isinstance(discount, int):
+        discount_html = (
+            f"<tr><th>Original</th><td>{_inr(original)}</td></tr>"
+            f"<tr><th>Discount</th><td>− {_inr(discount)}</td></tr>"
+        )
+    paid = link.status in ("paid", "refunded")
+    success_disabled = " disabled" if paid else ""
+    refund_attr = "" if has_captured else ' disabled title="Simulate a successful payment first"'
+    refund_confirm = (
+        ' onclick="return confirm(\'Refund this simulated payment?\')"' if has_captured else ""
+    )
+    result = request.query_params.get("result")
+    page = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payment Simulator — {html.escape(business_name)}</title>
+<style>
+body {{ font-family: -apple-system, system-ui, sans-serif; max-width: 34rem;
+       margin: 2rem auto; padding: 0 1rem; color: #1f2937; }}
+table {{ width: 100%; border-collapse: collapse; margin: 1rem 0; }}
+th, td {{ text-align: left; padding: .35rem 0; border-bottom: 1px solid #e5e7eb; }}
+th {{ color: #6b7280; font-weight: 500; width: 40%; }}
+button {{ width: 100%; padding: .8rem; margin: .4rem 0; font-size: 1rem;
+          border-radius: .5rem; border: 0; cursor: pointer; }}
+button:disabled {{ opacity: .45; cursor: not-allowed; }}
+.ok-btn {{ background: #16a34a; color: white; }}
+.fail-btn {{ background: #dc2626; color: white; }}
+.refund-btn {{ background: #64748b; color: white; }}
+.banner {{ padding: .75rem; border-radius: .5rem; background: #f1f5f9; }}
+.banner.ok {{ background: #dcfce7; }}
+.banner.bad {{ background: #fee2e2; }}
+.small {{ color: #6b7280; font-size: .85rem; }}
+</style>
+</head>
+<body>
+<h1>Payment Simulator</h1>
+{_sim_result_banner(result)}
+<table>
+<tr><th>Business</th><td>{html.escape(str(business_name))}</td></tr>
+<tr><th>Shop</th><td>{html.escape(str(shop_name))}</td></tr>
+<tr><th>Invoices</th><td>{html.escape(", ".join(invoice_rows) or "—")}</td></tr>
+{discount_html}
+<tr><th>Amount</th><td><strong>{_inr(link.amount_paise)}</strong></td></tr>
+<tr><th>Expires</th><td>{html.escape(expires)}</td></tr>
+<tr><th>Status</th><td>{html.escape(link.status)}</td></tr>
+</table>
+<form method="post" action="/dev/pay/{html.escape(link_id)}/simulate">
+<input type="hidden" name="event_type" value="payment.captured">
+<button class="ok-btn" type="submit"{success_disabled}>Simulate Payment Success (UPI)</button>
+</form>
+<form method="post" action="/dev/pay/{html.escape(link_id)}/simulate">
+<input type="hidden" name="event_type" value="payment.failed">
+<button class="fail-btn" type="submit">Simulate Payment Failed</button>
+</form>
+<form method="post" action="/dev/pay/{html.escape(link_id)}/simulate">
+<input type="hidden" name="event_type" value="refund.processed">
+<button class="refund-btn" type="submit"{refund_attr}{refund_confirm}>Simulate Refund</button>
+</form>
+<p class="small">Each button signs a Razorpay-shaped webhook body and posts through the same
+<code>/webhooks/razorpay</code> verification, idempotency, allocation, and audit pipeline.</p>
+</body>
+</html>"""
+    return HTMLResponse(page)
+
+
+@router.post("/dev/pay/{link_id}/simulate")
+async def simulator_simulate(link_id: str, event_type: str = Form(...)) -> RedirectResponse:
+    settings = get_settings()
+    if settings.env != "dev":
+        raise HTTPException(status_code=404)
+    async with session_scope() as s:
+        link = (
+            await s.execute(
+                select(PaymentLink).where(PaymentLink.razorpay_link_id == link_id)
+            )
+        ).scalar_one_or_none()
+        if link is None:
+            raise HTTPException(status_code=404)
+        try:
+            event, event_name = _build_sim_event(link, link_id, event_type)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    raw = json.dumps(event, separators=(",", ":")).encode("utf-8")
+    signature = sign_webhook_body(raw, settings.razorpay_webhook_secret)
+    res = await ingest_webhook(raw, signature, event["id"])
+    if res.status_code != 200:
+        raise HTTPException(status_code=400, detail="webhook rejected")
+    result = {
+        "payment.captured": "captured",
+        "payment.failed": "failed",
+        "refund.processed": "refunded",
+    }[event_name]
+    async with session_scope() as s:
+        link = (
+            await s.execute(
+                select(PaymentLink).where(PaymentLink.razorpay_link_id == link_id)
+            )
+        ).scalar_one_or_none()
+        if link is not None:
+            payment = (
+                await s.execute(
+                    select(Payment).where(
+                        Payment.business_id == link.business_id,
+                        Payment.reference_id == link_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if event_name == "payment.captured" and payment and payment.status == "captured":
+                link.status = "paid"
+            elif event_name == "payment.failed" and link.status == "pending":
+                link.status = "failed"
+            elif (
+                event_name == "refund.processed" and payment and payment.status == "reversed"
+            ):
+                link.status = "refunded"
+    return RedirectResponse(f"/dev/pay/{link_id}?result={result}", status_code=303)
 
 
 @router.post("/dev/simulate/razorpay")
