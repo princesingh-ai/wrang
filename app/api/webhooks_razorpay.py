@@ -1,8 +1,8 @@
 """Razorpay webhook endpoint + dev simulator. Verification happens before parsing."""
 
-import hashlib
 import html
 import json
+from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -399,6 +399,9 @@ async def _allocate_payment(s, payment: Payment, bid: str) -> dict:
                     razorpay_link_id=link["id"],
                     url=link["short_url"],
                     campaign_id=notes.get("campaign_id") or None,
+                    status="pending",
+                    expires_at=utcnow() + timedelta(days=7),
+                    notes_json=notes,
                 )
             )
             await log_audit(
@@ -559,14 +562,18 @@ def _inr(paise: int) -> str:
 
 
 def _sim_payment_id(link_id: str) -> str:
-    digest = hashlib.sha256(link_id.encode()).hexdigest()[:16]
-    return f"pay_sim_{digest}"
+    return f"pay_sim_{link_id}"
 
 
-def _build_sim_event(link: PaymentLink, link_id: str, event_type: str) -> tuple[dict, str]:
-    event_name = _SIM_EVENTS.get(event_type.strip().lower())
-    if event_name is None:
-        raise ValueError("unsupported event_type")
+def _sim_event_id(link_id: str, event_name: str) -> str:
+    if event_name == "payment.captured":
+        return f"evt_sim_capture_{link_id}"
+    if event_name == "refund.processed":
+        return f"evt_sim_refund_{link_id}"
+    return f"evt_sim_fail_{link_id}_{uuid4().hex[:8]}"
+
+
+def _sim_notes(link: PaymentLink, link_id: str) -> dict:
     notes = dict(link.notes_json or {})
     notes.update(
         {
@@ -578,17 +585,21 @@ def _build_sim_event(link: PaymentLink, link_id: str, event_type: str) -> tuple[
     )
     if link.campaign_id:
         notes.setdefault("campaign_id", link.campaign_id)
-    digest = hashlib.sha256(f"{link_id}:{event_name}".encode()).hexdigest()[:16]
-    event_id = f"evt_sim_{digest}"
+    return notes
+
+
+def _build_sim_event(link: PaymentLink, link_id: str, event_name: str) -> dict:
+    notes = _sim_notes(link, link_id)
+    event_id = _sim_event_id(link_id, event_name)
     payment_id = _sim_payment_id(link_id)
     if event_name == "refund.processed":
-        event = {
+        return {
             "id": event_id,
             "event": event_name,
             "payload": {
                 "refund": {
                     "entity": {
-                        "id": f"rfnd_sim_{digest}",
+                        "id": f"rfnd_sim_{link_id}",
                         "payment_id": payment_id,
                         "amount": link.amount_paise,
                         "currency": "INR",
@@ -597,26 +608,24 @@ def _build_sim_event(link: PaymentLink, link_id: str, event_type: str) -> tuple[
                 }
             },
         }
-    else:
-        failed = event_name == "payment.failed"
-        event = {
-            "id": event_id,
-            "event": event_name,
-            "payload": {
-                "payment": {
-                    "entity": {
-                        "id": payment_id,
-                        "amount": link.amount_paise,
-                        "currency": "INR",
-                        "status": "failed" if failed else "captured",
-                        "method": "upi",
-                        "notes": notes,
-                        "reference_id": link_id,
-                    }
+    failed = event_name == "payment.failed"
+    return {
+        "id": event_id,
+        "event": event_name,
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": payment_id,
+                    "amount": link.amount_paise,
+                    "currency": "INR",
+                    "status": "failed" if failed else "captured",
+                    "method": "upi",
+                    "notes": notes,
+                    "reference_id": link_id,
                 }
-            },
-        }
-    return event, event_name
+            }
+        },
+    }
 
 
 def _sim_result_banner(result: str | None) -> str:
@@ -670,6 +679,8 @@ async def simulator_checkout(link_id: str, request: Request) -> HTMLResponse:
         notes = dict(link.notes_json or {})
         has_captured = any(p.status == "captured" for p in payments)
         expires = link.expires_at.strftime("%Y-%m-%d %H:%M UTC") if link.expires_at else "—"
+        status = link.status or "pending"
+        expired = link.expires_at is not None and utcnow() > link.expires_at
 
     discount_html = ""
     original = notes.get("original_paise")
@@ -679,11 +690,24 @@ async def simulator_checkout(link_id: str, request: Request) -> HTMLResponse:
             f"<tr><th>Original</th><td>{_inr(original)}</td></tr>"
             f"<tr><th>Discount</th><td>− {_inr(discount)}</td></tr>"
         )
-    paid = link.status in ("paid", "refunded")
-    success_disabled = " disabled" if paid else ""
-    refund_attr = "" if has_captured else ' disabled title="Simulate a successful payment first"'
+    capture_allowed = not expired and status in ("pending", "failed")
+    fail_allowed = not expired and status == "pending"
+    refund_allowed = not expired and status == "paid" and has_captured
+    success_disabled = (
+        "" if capture_allowed else ' disabled title="Link is expired or already settled"'
+    )
+    fail_disabled = (
+        "" if fail_allowed else ' disabled title="Failure is only allowed while pending"'
+    )
+    refund_attr = (
+        ""
+        if refund_allowed
+        else ' disabled title="Simulate a successful payment first"'
+    )
     refund_confirm = (
-        ' onclick="return confirm(\'Refund this simulated payment?\')"' if has_captured else ""
+        ' onclick="return confirm(\'Refund this simulated payment?\')"'
+        if refund_allowed
+        else ""
     )
     result = request.query_params.get("result")
     page = f"""<!doctype html>
@@ -720,7 +744,7 @@ button:disabled {{ opacity: .45; cursor: not-allowed; }}
 {discount_html}
 <tr><th>Amount</th><td><strong>{_inr(link.amount_paise)}</strong></td></tr>
 <tr><th>Expires</th><td>{html.escape(expires)}</td></tr>
-<tr><th>Status</th><td>{html.escape(link.status)}</td></tr>
+<tr><th>Status</th><td>{html.escape(status + (" (expired)" if expired else ""))}</td></tr>
 </table>
 <form method="post" action="/dev/pay/{html.escape(link_id)}/simulate">
 <input type="hidden" name="event_type" value="payment.captured">
@@ -728,7 +752,7 @@ button:disabled {{ opacity: .45; cursor: not-allowed; }}
 </form>
 <form method="post" action="/dev/pay/{html.escape(link_id)}/simulate">
 <input type="hidden" name="event_type" value="payment.failed">
-<button class="fail-btn" type="submit">Simulate Payment Failed</button>
+<button class="fail-btn" type="submit"{fail_disabled}>Simulate Payment Failed</button>
 </form>
 <form method="post" action="/dev/pay/{html.escape(link_id)}/simulate">
 <input type="hidden" name="event_type" value="refund.processed">
@@ -746,6 +770,14 @@ async def simulator_simulate(link_id: str, event_type: str = Form(...)) -> Redir
     settings = get_settings()
     if settings.env != "dev":
         raise HTTPException(status_code=404)
+    event_name = _SIM_EVENTS.get(event_type.strip().lower())
+    if event_name is None:
+        raise HTTPException(status_code=400, detail="unsupported event_type")
+    result = {
+        "payment.captured": "captured",
+        "payment.failed": "failed",
+        "refund.processed": "refunded",
+    }[event_name]
     async with session_scope() as s:
         link = (
             await s.execute(
@@ -754,20 +786,29 @@ async def simulator_simulate(link_id: str, event_type: str = Form(...)) -> Redir
         ).scalar_one_or_none()
         if link is None:
             raise HTTPException(status_code=404)
-        try:
-            event, event_name = _build_sim_event(link, link_id, event_type)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if link.expires_at is not None and utcnow() > link.expires_at:
+            raise HTTPException(status_code=409, detail="payment link expired")
+        status = link.status or "pending"
+        if event_name == "payment.captured":
+            if status == "paid":
+                return RedirectResponse(f"/dev/pay/{link_id}?result={result}", status_code=303)
+            if status not in ("pending", "failed"):
+                raise HTTPException(status_code=409, detail=f"cannot capture from status {status}")
+        elif event_name == "payment.failed":
+            if status != "pending":
+                raise HTTPException(status_code=409, detail=f"cannot fail from status {status}")
+        else:
+            if status == "refunded":
+                return RedirectResponse(f"/dev/pay/{link_id}?result={result}", status_code=303)
+            if status != "paid":
+                raise HTTPException(status_code=409, detail=f"cannot refund from status {status}")
+        # All event fields come from the stored link, never from the form body.
+        event = _build_sim_event(link, link_id, event_name)
     raw = json.dumps(event, separators=(",", ":")).encode("utf-8")
     signature = sign_webhook_body(raw, settings.razorpay_webhook_secret)
     res = await ingest_webhook(raw, signature, event["id"])
     if res.status_code != 200:
         raise HTTPException(status_code=400, detail="webhook rejected")
-    result = {
-        "payment.captured": "captured",
-        "payment.failed": "failed",
-        "refund.processed": "refunded",
-    }[event_name]
     async with session_scope() as s:
         link = (
             await s.execute(

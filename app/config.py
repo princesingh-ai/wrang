@@ -1,3 +1,4 @@
+import os
 from functools import lru_cache
 from typing import Annotated
 
@@ -9,9 +10,17 @@ class ConfigError(RuntimeError):
     pass
 
 
+_ENV_FILE = os.getenv("WRANG_ENV_FILE", ".env") or None
+
+
+def _is_local_base_url(url: str) -> bool:
+    lowered = url.lower()
+    return "localhost" in lowered or "127.0.0.1" in lowered
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env", extra="ignore", case_sensitive=False, env_ignore_empty=True
+        env_file=_ENV_FILE, extra="ignore", case_sensitive=False, env_ignore_empty=True
     )
 
     env: str = "dev"
@@ -73,9 +82,17 @@ class Settings(BaseSettings):
         return v.strip().rstrip("/")
 
     @model_validator(mode="after")
-    def _forbid_simulator_in_prod(self) -> "Settings":
+    def _runtime_guards(self) -> "Settings":
         if self.env == "prod" and self.payment_mode == "simulator":
             raise ConfigError("PAYMENT_MODE=simulator is not allowed when ENV=prod")
+        if _is_local_base_url(self.public_base_url):
+            message = (
+                "PUBLIC_BASE_URL points to localhost/127.0.0.1; phone links will not open. "
+                "Use the cloudflared Quick Tunnel URL (https://<...>.trycloudflare.com)."
+            )
+            if self.env != "dev":
+                raise ConfigError(message)
+            print(f"WARNING: {message}")
         return self
 
     @field_validator("owner_telegram_ids", mode="before")

@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -16,6 +17,7 @@ from app.models import (
     PaymentLink,
     ProcessedWebhookEvent,
 )
+from app.models.base import utcnow
 from app.models.db import session_scope
 from mcp_servers.payments.server import create_payment_link
 
@@ -111,10 +113,11 @@ async def test_simulated_captured_passes_signed_webhook_and_settles(
         ).scalar_one()
     assert inv_row.status == "paid"
     assert payment.signature_verified is True
-    assert payment.razorpay_payment_id.startswith("pay_sim_")
+    assert payment.razorpay_payment_id == f"pay_sim_{link_id}"
     assert alloc.amount_paise == inv["amount_paise"]
     assert len(processed) == 1
-    assert processed[0].header_event_id.startswith("evt_sim_")
+    assert processed[0].event_id == f"evt_sim_capture_{link_id}"
+    assert processed[0].header_event_id == f"evt_sim_capture_{link_id}"
     assert link.status == "paid"
 
 
@@ -136,6 +139,8 @@ async def test_duplicate_simulated_capture_does_not_double_settle(
         )
     assert r1.status_code == 303
     assert r2.status_code == 303
+    assert r1.headers["location"] == f"/dev/pay/{link_id}?result=captured"
+    assert r2.headers["location"] == f"/dev/pay/{link_id}?result=captured"
     async with session_scope() as s:
         payments = (
             await s.execute(
@@ -165,10 +170,29 @@ async def test_duplicate_simulated_capture_does_not_double_settle(
     assert processed == 1
 
 
-async def test_simulated_failure_and_refund_flow(simulator_env, first_open_invoice):
+async def test_simulated_failure_retry_and_refund_flow(simulator_env, first_open_invoice):
     inv = first_open_invoice
     link_id = (await _create_sim_link(inv))["link_id"]
     async with _client() as client:
+        # Refund before success is an invalid transition: rejected with no webhook.
+        early_refund = await client.post(
+            f"/dev/pay/{link_id}/simulate",
+            data={"event_type": "refund.processed"},
+            follow_redirects=False,
+        )
+        assert early_refund.status_code == 409
+        async with session_scope() as s:
+            processed_before = (
+                await s.execute(select(func.count()).select_from(ProcessedWebhookEvent))
+            ).scalar_one()
+            link_before = (
+                await s.execute(
+                    select(PaymentLink).where(PaymentLink.razorpay_link_id == link_id)
+                )
+            ).scalar_one()
+        assert processed_before == 0
+        assert link_before.status == "pending"
+
         failed = await client.post(
             f"/dev/pay/{link_id}/simulate",
             data={"event_type": "payment.failed"},
@@ -190,14 +214,29 @@ async def test_simulated_failure_and_refund_flow(simulator_env, first_open_invoi
                     select(PaymentLink).where(PaymentLink.razorpay_link_id == link_id)
                 )
             ).scalar_one()
+            failed_event = (
+                await s.execute(
+                    select(ProcessedWebhookEvent).where(
+                        ProcessedWebhookEvent.event_id.like(f"evt_sim_fail_{link_id}_%")
+                    )
+                )
+            ).scalar_one()
         assert inv_row.status == "open"
         assert failed_log is not None
+        assert failed_event.event_id.startswith(f"evt_sim_fail_{link_id}_")
         assert link.status == "failed"
 
-        # Refund is disabled until a successful payment exists.
+        # Failure again from failed is invalid; refund is disabled until success.
+        failed_again = await client.post(
+            f"/dev/pay/{link_id}/simulate",
+            data={"event_type": "payment.failed"},
+            follow_redirects=False,
+        )
+        assert failed_again.status_code == 409
         page = await client.get(f"/dev/pay/{link_id}")
         assert 'disabled title="Simulate a successful payment first"' in page.text
 
+        # Retrying success after a failure is allowed while unexpired.
         ok = await client.post(
             f"/dev/pay/{link_id}/simulate",
             data={"event_type": "payment.captured"},
@@ -213,6 +252,14 @@ async def test_simulated_failure_and_refund_flow(simulator_env, first_open_invoi
         assert refunded.headers["location"].endswith("?result=refunded")
         done = await client.get(refunded.headers["location"])
         assert "Refund processed" in done.text
+        # Duplicate refund is a no-op and does not reopen/re-audit twice.
+        refund_again = await client.post(
+            f"/dev/pay/{link_id}/simulate",
+            data={"event_type": "refund.processed"},
+            follow_redirects=False,
+        )
+        assert refund_again.status_code == 303
+        assert refund_again.headers["location"].endswith("?result=refunded")
 
     async with session_scope() as s:
         inv_row = (
@@ -226,9 +273,150 @@ async def test_simulated_failure_and_refund_flow(simulator_env, first_open_invoi
                 select(PaymentLink).where(PaymentLink.razorpay_link_id == link_id)
             )
         ).scalar_one()
+        refund_logs = (
+            await s.execute(
+                select(func.count())
+                .select_from(AuditLog)
+                .where(AuditLog.action == "refund.processed")
+            )
+        ).scalar_one()
+        processed = (
+            await s.execute(select(func.count()).select_from(ProcessedWebhookEvent))
+        ).scalar_one()
     assert inv_row.status == "open"
     assert payment.status == "reversed"
+    assert payment.razorpay_payment_id == f"pay_sim_{link_id}"
     assert link.status == "refunded"
+    assert refund_logs == 1
+    assert processed == 3
+
+
+async def test_success_then_failure_does_not_regress(simulator_env, first_open_invoice):
+    inv = first_open_invoice
+    link_id = (await _create_sim_link(inv))["link_id"]
+    async with _client() as client:
+        captured = await client.post(
+            f"/dev/pay/{link_id}/simulate",
+            data={"event_type": "payment.captured"},
+            follow_redirects=False,
+        )
+        assert captured.status_code == 303
+        failed = await client.post(
+            f"/dev/pay/{link_id}/simulate",
+            data={"event_type": "payment.failed"},
+            follow_redirects=False,
+        )
+    assert failed.status_code == 409
+    async with session_scope() as s:
+        inv_row = (
+            await s.execute(select(Invoice).where(Invoice.id == inv["id"]))
+        ).scalar_one()
+        link = (
+            await s.execute(
+                select(PaymentLink).where(PaymentLink.razorpay_link_id == link_id)
+            )
+        ).scalar_one()
+        processed = (
+            await s.execute(select(func.count()).select_from(ProcessedWebhookEvent))
+        ).scalar_one()
+        failed_logs = (
+            await s.execute(
+                select(func.count())
+                .select_from(AuditLog)
+                .where(AuditLog.action == "payment.failed")
+            )
+        ).scalar_one()
+    assert inv_row.status == "paid"
+    assert link.status == "paid"
+    assert processed == 1
+    assert failed_logs == 0
+
+
+async def test_expired_link_simulate_rejected(simulator_env, first_open_invoice):
+    inv = first_open_invoice
+    link_id = (await _create_sim_link(inv))["link_id"]
+    async with session_scope() as s:
+        link = (
+            await s.execute(
+                select(PaymentLink).where(PaymentLink.razorpay_link_id == link_id)
+            )
+        ).scalar_one()
+        link.expires_at = utcnow() - timedelta(minutes=1)
+    async with _client() as client:
+        res = await client.post(
+            f"/dev/pay/{link_id}/simulate",
+            data={"event_type": "payment.captured"},
+            follow_redirects=False,
+        )
+    assert res.status_code == 409
+    async with session_scope() as s:
+        inv_row = (
+            await s.execute(select(Invoice).where(Invoice.id == inv["id"]))
+        ).scalar_one()
+        link = (
+            await s.execute(
+                select(PaymentLink).where(PaymentLink.razorpay_link_id == link_id)
+            )
+        ).scalar_one()
+        processed = (
+            await s.execute(select(func.count()).select_from(ProcessedWebhookEvent))
+        ).scalar_one()
+    assert inv_row.status == "open"
+    assert link.status == "pending"
+    assert processed == 0
+
+
+async def test_request_body_cannot_override_link_amount_or_invoices(
+    simulator_env, first_open_invoice
+):
+    inv = first_open_invoice
+    link_id = (await _create_sim_link(inv))["link_id"]
+    async with _client() as client:
+        res = await client.post(
+            f"/dev/pay/{link_id}/simulate",
+            data={
+                "event_type": "payment.captured",
+                "amount": "1",
+                "invoice_ids": json.dumps(["inv_evil"]),
+                "payment_id": "pay_evil",
+                "business_id": "biz_evil",
+                "shop_id": "shop_evil",
+            },
+            follow_redirects=False,
+        )
+    assert res.status_code == 303
+    async with session_scope() as s:
+        inv_row = (
+            await s.execute(select(Invoice).where(Invoice.id == inv["id"]))
+        ).scalar_one()
+        payment = (
+            await s.execute(select(Payment).where(Payment.reference_id == link_id))
+        ).scalar_one()
+        allocs = (
+            await s.execute(
+                select(PaymentAllocation).where(PaymentAllocation.invoice_id == inv["id"])
+            )
+        ).scalars().all()
+        payments = (
+            await s.execute(
+                select(func.count())
+                .select_from(Payment)
+                .where(
+                    Payment.razorpay_payment_id.in_(
+                        [f"pay_sim_{link_id}", "pay_evil"]
+                    )
+                )
+            )
+        ).scalar_one()
+    assert inv_row.status == "paid"
+    assert payment.razorpay_payment_id == f"pay_sim_{link_id}"
+    assert payment.amount_paise == inv["amount_paise"]
+    assert payment.notes_json["business_id"] == "biz_demo"
+    assert payment.notes_json["shop_id"] == inv["shop_id"]
+    assert json.loads(payment.notes_json["invoice_ids"]) == [inv["id"]]
+    assert len(allocs) == 1
+    assert allocs[0].amount_paise == inv["amount_paise"]
+    assert payments == 1
 
 
 async def test_forged_signature_on_signed_ingest_returns_400(
