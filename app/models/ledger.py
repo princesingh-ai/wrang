@@ -100,4 +100,7 @@ class PaymentLink(Base):
     razorpay_link_id: Mapped[str] = mapped_column(String(128), index=True)
     url: Mapped[str] = mapped_column(String(512), nullable=False)
     campaign_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    expires_at: Mapped[DateTime | None] = mapped_column(DateTime, nullable=True)
+    notes_json: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[DateTime] = mapped_column(DateTime, default=utcnow, nullable=False)

@@ -1,6 +1,7 @@
 """Campaigns MCP server — plan, draft, send (approval-gated), status."""
 
 import json
+from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from mcp.server.mcpserver import MCPServer
@@ -172,14 +173,18 @@ async def draft_campaign(shop_ids: list[str], terms: dict) -> dict:
                 invoice_nos = [
                     r["invoice"].invoice_no for r in inv_rows if r["outstanding_paise"] > 0
                 ]
+                link_notes = {
+                    "business_id": bid,
+                    "shop_id": sid,
+                    "invoice_ids": json.dumps(invoice_ids),
+                    "campaign_id": campaign.id,
+                    "original_paise": original,
+                    "discount_paise": discount,
+                    "payable_paise": payable,
+                }
                 link = await RazorpayClient().create_payment_link(
                     amount_paise=payable,
-                    notes={
-                        "business_id": bid,
-                        "shop_id": sid,
-                        "invoice_ids": json.dumps(invoice_ids),
-                        "campaign_id": campaign.id,
-                    },
+                    notes=link_notes,
                     expire_days=deadline_days,
                     description=f"{biz_name} payment for {shop.name}",
                 )
@@ -192,6 +197,9 @@ async def draft_campaign(shop_ids: list[str], terms: dict) -> dict:
                         razorpay_link_id=link["id"],
                         url=link["short_url"],
                         campaign_id=campaign.id,
+                        status="pending",
+                        expires_at=utcnow() + timedelta(days=deadline_days),
+                        notes_json=link_notes,
                     )
                 )
                 message, p4_meta = await draft_with_p4(

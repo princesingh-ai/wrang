@@ -1,8 +1,12 @@
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class ConfigError(RuntimeError):
+    pass
 
 
 class Settings(BaseSettings):
@@ -27,6 +31,8 @@ class Settings(BaseSettings):
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
     razorpay_test_mode: bool = True
+    payment_mode: str = "razorpay"
+    public_base_url: str = "http://localhost:8000"
 
     business_id: str = "biz_demo"
     business_name: str = "Sharma Wholesale"
@@ -52,6 +58,25 @@ class Settings(BaseSettings):
         if "@" not in password:
             return v
         return f"{scheme}://{user}:{password.replace('@', '%40')}@{host}"
+
+    @field_validator("payment_mode")
+    @classmethod
+    def _valid_payment_mode(cls, v: str) -> str:
+        mode = v.strip().lower()
+        if mode not in ("razorpay", "simulator"):
+            raise ValueError("PAYMENT_MODE must be 'razorpay' or 'simulator'")
+        return mode
+
+    @field_validator("public_base_url")
+    @classmethod
+    def _clean_public_base_url(cls, v: str) -> str:
+        return v.strip().rstrip("/")
+
+    @model_validator(mode="after")
+    def _forbid_simulator_in_prod(self) -> "Settings":
+        if self.env == "prod" and self.payment_mode == "simulator":
+            raise ConfigError("PAYMENT_MODE=simulator is not allowed when ENV=prod")
+        return self
 
     @field_validator("owner_telegram_ids", mode="before")
     @classmethod
