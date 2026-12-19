@@ -584,6 +584,8 @@ async def preview_import(
     seen_shop_keys: set[tuple[str, str]] = set()
     existing_shop_keys: set[tuple[str, str]] = set()
     new_shop_keys: set[tuple[str, str]] = set()
+    seen_by_ext: dict[tuple[str, str], tuple[str, str]] = {}
+    seen_by_name: dict[tuple[str, str], tuple[str, str]] = {}
     invoices_existing = 0
     outstanding_paise = 0
 
@@ -601,15 +603,34 @@ async def preview_import(
         if not row_errors:
             parsed["_entity_type"] = entity_type
             existing_shop = None
+            canonical = shop_key
             if shop_key is not None:
-                existing_shop = by_ext.get(shop_key) or by_name.get(shop_key)
+                ext = parsed.get("external_id")
+                name = parsed.get("shop_name")
+                ext_key = ("ext", str(ext)) if ext else None
+                name_key = ("name", str(name).strip().lower()) if name else None
+                if ext_key and ext_key in by_ext:
+                    existing_shop = by_ext[ext_key]
+                elif ext_key is None and name_key and name_key in by_name:
+                    existing_shop = by_name[name_key]
                 if existing_shop is not None:
-                    existing_shop_keys.add(shop_key)
-                elif shop_key not in seen_shop_keys:
-                    new_shop_keys.add(shop_key)
-                seen_shop_keys.add(shop_key)
+                    canonical = ("id", existing_shop.id)
+                    existing_shop_keys.add(canonical)
+                else:
+                    canonical = seen_by_ext.get(ext_key) if ext_key else None
+                    if canonical is None and name_key is not None:
+                        canonical = seen_by_name.get(name_key)
+                    if canonical is None:
+                        canonical = ext_key or name_key or shop_key
+                    new_shop_keys.add(canonical)
+                if ext_key:
+                    seen_by_ext[ext_key] = canonical
+                if name_key:
+                    seen_by_name[name_key] = canonical
+                seen_shop_keys.add(canonical)
+                parsed["_shop_key"] = list(canonical)
             if entity_type == "invoices":
-                shop_ref = existing_shop.id if existing_shop is not None else shop_key
+                shop_ref = existing_shop.id if existing_shop is not None else canonical
                 if (shop_ref, parsed["invoice_no"]) in existing_invoices:
                     invoices_existing += 1
                     parsed["_existing_invoice"] = True
@@ -768,6 +789,7 @@ async def commit_import(session: AsyncSession, business_id: str, import_id: str)
             )
         ).all()
     }
+    file_shops: dict[tuple[str, str], Shop] = {}
     imported_shops = 0
     imported_invoices = 0
     updated_shop_ids: set[str] = set()
@@ -790,7 +812,8 @@ async def commit_import(session: AsyncSession, business_id: str, import_id: str)
             row.status = "skipped"
             continue
         key = _shop_identity(parsed)
-        shop = find_shop(parsed)
+        file_key = tuple(parsed.get("_shop_key") or key)
+        shop = file_shops.get(file_key) or find_shop(parsed)
         if shop is None:
             shop = Shop(
                 business_id=business_id,
@@ -824,6 +847,7 @@ async def commit_import(session: AsyncSession, business_id: str, import_id: str)
             if shop.external_id:
                 by_ext[("ext", str(shop.external_id))] = shop
             by_name.setdefault(("name", shop.name.strip().lower()), shop)
+        file_shops[file_key] = shop
 
         if entity_type == "master":
             row.entity_type = "shop"

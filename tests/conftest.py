@@ -36,6 +36,10 @@ TEST_ENV = {
     "BUSINESS_ID": "biz_demo",
     "BUSINESS_NAME": "Sharma Wholesale",
     "DAILY_SUMMARY_HOUR_IST": "9",
+    "CUSTOMER_BOT_USERNAME": "wrang_customer_bot",
+    "IMPORT_MAX_MB": "10",
+    "IMPORT_TOKEN_TTL_DAYS": "7",
+    "IMPORT_DIR": "/tmp/wrang-test-imports",
     "LOG_LEVEL": "INFO",
     "LOG_FORMAT": "text",
     "SENTRY_DSN": "",
@@ -97,6 +101,8 @@ async def db_env(tmp_path, monkeypatch):
     monkeypatch.setenv("OWNER_TELEGRAM_IDS", "12345")
     monkeypatch.setenv("RAZORPAY_WEBHOOK_SECRET", "whsec_test")
     monkeypatch.setenv("PRODUCT_NAME", "Wrang")
+    monkeypatch.setenv("IMPORT_DIR", str(tmp_path / "imports"))
+    monkeypatch.setenv("CUSTOMER_BOT_USERNAME", "wrang_customer_bot")
     get_settings.cache_clear()
     await reset_db()
     engine = get_engine(url)
