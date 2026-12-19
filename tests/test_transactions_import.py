@@ -16,14 +16,14 @@ FIX = Path(__file__).parent / "fixtures"
 
 async def test_transactions_preview_commit_stats_and_bad_rows(db_env):
     csv_data = (
-        "Shop Name,Receipt Date,Amount,Mode,Reference,Invoice No,External ID\n"
-        "Sharma Traders,12-01-2027,1500,UPI,UTR1,INV-A,TX-1\n"
-        "Sharma Traders,13-01-2027,2500,Cash,,,TX-2\n"
-        "Gupta Electricals,14-01-2027,1000,NEFT,UTR3,INV-B,TX-3\n"
-        "Sharma Traders,15-01-2027,0,UPI,,,TX-4\n"
-        "Sharma Traders,bad-date,500,UPI,,,TX-5\n"
-        "Unknown Shop,16-01-2027,500,UPI,,,TX-6\n"
-    ).encode()
+        b"Shop Name,Receipt Date,Amount,Mode,Reference,Invoice No,External ID\n"
+        b"Sharma Traders,12-01-2027,1500,UPI,UTR1,INV-A,TX-1\n"
+        b"Sharma Traders,13-01-2027,2500,Cash,,,TX-2\n"
+        b"Gupta Electricals,14-01-2027,1000,NEFT,UTR3,INV-B,TX-3\n"
+        b"Sharma Traders,15-01-2027,0,UPI,,,TX-4\n"
+        b"Sharma Traders,bad-date,500,UPI,,,TX-5\n"
+        b"Unknown Shop,16-01-2027,500,UPI,,,TX-6\n"
+    )
     async with session_scope() as s:
         res = await preview_import(
             s, "biz_demo", filename="tx.csv", data=csv_data, import_type="transactions"
@@ -61,11 +61,11 @@ async def test_transactions_preview_commit_stats_and_bad_rows(db_env):
 
 async def test_transactions_dedupe_external_id_and_tuple_reimport(db_env):
     first = (
-        "Shop Name,Payment Date,Paid,Mode,Reference,Invoice No,External ID\n"
-        "Sharma Traders,20-01-2027,700,UPI,UTR10,INV-X,E-1\n"
-        "Sharma Traders,21-01-2027,800,Cash,,INV-Y,\n"
-        "Gupta Electricals,22-01-2027,900,Cheque,CHQ9,,\n"
-    ).encode()
+        b"Shop Name,Payment Date,Paid,Mode,Reference,Invoice No,External ID\n"
+        b"Sharma Traders,20-01-2027,700,UPI,UTR10,INV-X,E-1\n"
+        b"Sharma Traders,21-01-2027,800,Cash,,INV-Y,\n"
+        b"Gupta Electricals,22-01-2027,900,Cheque,CHQ9,,\n"
+    )
     async with session_scope() as s:
         res = await preview_import(
             s, "biz_demo", filename="tx.csv", data=first, import_type="transactions"
@@ -75,11 +75,11 @@ async def test_transactions_dedupe_external_id_and_tuple_reimport(db_env):
 
     # Same external_id + same tuple rows skip; one new row appends.
     second = (
-        "Shop Name,Payment Date,Paid,Mode,Reference,Invoice No,External ID\n"
-        "Sharma Traders,20-01-2027,700,UPI,UTR10,INV-X,E-1\n"
-        "Sharma Traders,21-01-2027,800,Cash,,INV-Y,\n"
-        "Sharma Traders,23-01-2027,1200,UPI,UTR11,INV-Z,E-2\n"
-    ).encode()
+        b"Shop Name,Payment Date,Paid,Mode,Reference,Invoice No,External ID\n"
+        b"Sharma Traders,20-01-2027,700,UPI,UTR10,INV-X,E-1\n"
+        b"Sharma Traders,21-01-2027,800,Cash,,INV-Y,\n"
+        b"Sharma Traders,23-01-2027,1200,UPI,UTR11,INV-Z,E-2\n"
+    )
     async with session_scope() as s:
         res2 = await preview_import(
             s, "biz_demo", filename="tx2.csv", data=second, import_type="transactions"
@@ -122,9 +122,9 @@ async def test_transactions_fixture_detect_preview_commit(db_env):
 
 async def test_split_invoice_and_payment_columns(db_env):
     csv_data = (
-        "Shop Name,Invoice No,Invoice Date,Amount,Payment Date,Mode,Reference\n"
-        "Sharma Traders,SPLIT-1,01-01-2027,2000,10-01-2027,UPI,UTR77\n"
-    ).encode()
+        b"Shop Name,Invoice No,Invoice Date,Amount,Payment Date,Mode,Reference\n"
+        b"Sharma Traders,SPLIT-1,01-01-2027,2000,10-01-2027,UPI,UTR77\n"
+    )
     async with session_scope() as s:
         res = await preview_import(
             s, "biz_demo", filename="split.csv", data=csv_data, import_type="transactions"

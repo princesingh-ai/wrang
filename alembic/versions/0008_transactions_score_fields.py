@@ -23,7 +23,6 @@ def upgrade() -> None:
         sa.Column("direction", sa.String(length=16), nullable=False, server_default="credit"),
     )
     op.add_column("transactions", sa.Column("external_id", sa.String(length=128), nullable=True))
-    op.add_column("transactions", sa.Column("source", sa.String(length=32), nullable=True))
     op.execute("UPDATE transactions SET source = 'import' WHERE source IS NULL")
     op.alter_column(
         "transactions",

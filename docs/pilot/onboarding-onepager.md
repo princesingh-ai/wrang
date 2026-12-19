@@ -24,7 +24,14 @@ Aap approve karte ho, AI reminders bhejta hai, Razorpay se payment hota hai.
    `https://t.me/<customer_bot>?start=link_...` link forward karein. Shop ke link kholte
    hi uska customer bot account link ho jayega aur aapko confirmation aayega. Link
    single-use hai aur 7 din me expire hota hai.
-6. **Quick add** — ek-ek shop `/addshop Naya shop: Sharma Traders, 9876543210,
+6. **Day 1 — also send payment history so track record works** — apne software se
+   Receipt/Payment/Paid/Received history ka `.xlsx` ya `.csv` export bhejein (ya Full
+   export me Master + Invoices + transactions ek saath bhejein). 5 se zyada payment
+   transactions hone par Wrang ka deterministic credit score (Reliable/Okay/Risky) aur
+   rating card ban jaata hai; kam transactions par shop `New` rehti hai. `/score <shop>`
+   se score card dekhein; `/score_override <shop> <label> <reason>` se label override
+   kar sakte hain aur `/score_reset <shop>` se wapas computed score par aa sakte hain.
+7. **Quick add** — ek-ek shop `/addshop Naya shop: Sharma Traders, 9876543210,
    sharma@x.com` se bhi add ho sakti hai.
 
 ## Kya milega (What you get)

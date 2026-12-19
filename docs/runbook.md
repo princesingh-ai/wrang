@@ -323,7 +323,7 @@ IMPORT_DIR=./data/imports                  # gitignored; files auto-deleted afte
 Run migrations and (optionally) seed an empty business + owner for clean import testing:
 
 ```bash
-uv run alembic upgrade head                 # applies 0007
+uv run alembic upgrade head                 # applies 0008
 uv run python -m scripts.seed --empty       # business + owner, zero shops/invoices
 # or keep the 15-shop demo: uv run python -m scripts.seed
 ```
@@ -349,6 +349,37 @@ The customer bot still needs its webhook set (see Telegram webhook setup above).
    `https://t.me/<CUSTOMER_BOT_USERNAME>?start=link_<token>` plus "Shop ko ye link bhejo".
    The shop opens it in the customer bot; the shop is linked and the owner gets
    "Sharma Traders linked ✅".
+6. Payment history (transactions): upload a Receipt/Payment/Paid/Received style export
+   (or choose `3` for Payment history / `4` for Full export). Transaction preview shows
+   `transactions: N valid, M issues, K shops affected`; on commit the reply includes
+   `Scores updated for N shops: ...`. Duplicate rows are skipped on re-import.
+
+### Credit score + owner commands
+
+Credit score is deterministic (never LLM). `<5` credit transactions → score `NULL`,
+label `New`. 5+ transactions use the last 12 credit transactions and paid invoices
+(on-time %, avg days late, payment consistency, recency, volume) and produce a score
+0–100 with label `Reliable` (≥80), `Okay` (50–79) or `Risky` (<50). Scores recompute on
+transaction import commit, on Razorpay `payment.captured` webhooks, and on `/addshop` or
+`/link` if the shop already has transactions.
+
+- `/score <shop>` — score card: label, score/100, weighted components, last 5
+  transactions.
+- `/score_override <shop> <label> <reason>` — owner override sets displayed label +
+  reason; `credit_score` and `score_computed_at` do not change. Allowed labels:
+  `Reliable`, `Okay`, `Risky`.
+- `/score_reset <shop>` — clears override and restores the computed label.
+- Campaign plans rank with the stored score when transactions exist (`New` last) and
+  flag candidates with `risk_flag: "over_limit"` when outstanding exceeds `credit_limit`.
+  Draft preview includes each shop's credibility label.
+
+Verify migration/rollback locally (does not touch data mutations beyond schema):
+
+```bash
+uv run alembic upgrade head
+uv run alembic downgrade 0007
+uv run alembic upgrade head
+```
 
 Quick add one shop: `/addshop Naya shop: Sharma Traders, 9876543210, sharma@x.com`
 (or just send `Naya shop: Sharma Traders, 9876543210, sharma@x.com`).
