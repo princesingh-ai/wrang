@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -36,6 +37,20 @@ class Shop(Base):
     responsiveness: Mapped[float] = mapped_column(Float, default=0.5)
     telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     collection_paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    total_transactions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_paid_amount: Mapped[float] = mapped_column(Numeric(12, 2), default=0, nullable=False)
+    avg_days_late: Mapped[float | None] = mapped_column(Numeric(10, 2), nullable=True)
+    on_time_pct: Mapped[float | None] = mapped_column(Numeric(10, 4), nullable=True)
+    last_transaction_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    last_transaction_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    credit_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    credibility_label: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    score_computed_at: Mapped[DateTime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    shop_score_components_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    score_override_label: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    score_override_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[DateTime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
@@ -135,7 +150,11 @@ class Transaction(Base):
     mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
     reference: Mapped[str | None] = mapped_column(String(128), nullable=True)
     invoice_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    direction: Mapped[str] = mapped_column(String(16), default="credit", nullable=False)
+    external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    source: Mapped[str] = mapped_column(String(32), default="import", nullable=False)
+    method: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    raw_method: Mapped[str | None] = mapped_column(String(128), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[DateTime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
@@ -156,3 +175,17 @@ class Order(Base):
 
 Index("ix_shops_business_external_id", Shop.business_id, Shop.external_id, unique=True)
 Index("ix_shops_business_lower_name", Shop.business_id, func.lower(Shop.name))
+Index(
+    "ix_transactions_business_shop_date",
+    Transaction.business_id,
+    Transaction.shop_id,
+    Transaction.transaction_date,
+)
+Index(
+    "ix_transactions_business_external_id",
+    Transaction.business_id,
+    Transaction.external_id,
+    unique=True,
+    sqlite_where=text("external_id IS NOT NULL"),
+    postgresql_where=text("external_id IS NOT NULL"),
+)
