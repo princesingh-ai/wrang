@@ -303,6 +303,97 @@ Also check the Razorpay dashboard → Webhooks for failed deliveries in the last
   `scripts/restore.sh ~/wrang-backups/<file>.sql.gz --target-db wrang`, then confirm with
   `docker compose exec -T app uv run alembic current` and `docker compose start app`.
 
+
+## Data import — first wholesaler
+
+Replace the seeded demo world with a real wholesaler's ledger from the owner bot.
+Everything is deterministic (no LLM decides validity, amounts, dedupe, or file type).
+
+### One-time setup
+
+Add to `.env` (never commit):
+
+```bash
+CUSTOMER_BOT_USERNAME=wrang_customer_bot   # @BotFather username WITHOUT @
+IMPORT_MAX_MB=10                           # upload size cap
+IMPORT_TOKEN_TTL_DAYS=7                    # shop deep-link validity
+IMPORT_DIR=./data/imports                  # gitignored; files auto-deleted after 30 days
+```
+
+Run migrations and (optionally) seed an empty business + owner for clean import testing:
+
+```bash
+uv run alembic upgrade head                 # applies 0007
+uv run python -m scripts.seed --empty       # business + owner, zero shops/invoices
+# or keep the 15-shop demo: uv run python -m scripts.seed
+```
+
+The owner Telegram id must be in `OWNER_TELEGRAM_IDS` (seeded into `owner_users`).
+The customer bot still needs its webhook set (see Telegram webhook setup above).
+
+### Owner flow (Telegram)
+
+1. Download a template: send `/template` to the owner bot. It sends
+   `https://<PUBLIC_BASE_URL>/dev/sample_ledger.xlsx` and
+   `https://<PUBLIC_BASE_URL>/dev/sample_ledger.csv` (dev-only routes; also usable with:
+   `curl -o sample_ledger.xlsx https://<tunnel>/dev/sample_ledger.xlsx`).
+2. Upload an `.xlsx`, `.xls` (convert to `.xlsx` first) or `.csv` to the owner bot.
+   The bot replies "File mila. Parse kar raha hoon..." then shows a preview card:
+   valid rows, errors, existing shops, total outstanding, new shops, and buttons
+   **[Confirm Import]**, **[Download errors CSV]**, **[Cancel]**.
+3. If columns are ambiguous, reply `1` (Master/shops), `2` (Invoices), `3` (Payment
+   history) or `4` (Full export).
+4. Tap **Confirm Import**. Valid rows commit; invalid rows are skipped and stay listed
+   with row numbers. Re-download errors using **Download errors CSV**.
+5. Link each shop: send `/link Sharma Traders` (name or shop_id). The bot returns
+   `https://t.me/<CUSTOMER_BOT_USERNAME>?start=link_<token>` plus "Shop ko ye link bhejo".
+   The shop opens it in the customer bot; the shop is linked and the owner gets
+   "Sharma Traders linked ✅".
+
+Quick add one shop: `/addshop Naya shop: Sharma Traders, 9876543210, sharma@x.com`
+(or just send `Naya shop: Sharma Traders, 9876543210, sharma@x.com`).
+Review past imports and re-preview: `/import` or `/import <import_id>`.
+Dev shortcut (ENV=dev only): customer bot `/dev_link <shop name or id>` links the sender
+directly without a token, useful for dry runs.
+
+### Sample commands / verification
+
+```bash
+# Preview + commit a file without Telegram (creates a previewed import for the CLI)
+uv run python -m app.services.ledger_import path/to/ledger.xlsx master
+# After confirming in Telegram, verify counts
+docker compose exec -T db psql -U wrang -d wrang -c "select count(*) from shops;"
+docker compose exec -T db psql -U wrang -d wrang -c "select file_name,status,valid_count,error_count from imports order by created_at desc limit 5;"
+docker compose exec -T db psql -U wrang -d wrang -c "select name,phone,whatsapp_number,email,external_id from shops order by created_at desc limit 5;"
+```
+
+Files are stored at `<IMPORT_DIR>/<business_id>/<import_id>_<filename>`; startup cleanup
+deletes files older than 30 days while keeping the `imports` audit rows.
+
+### Common import errors
+
+- **"Ye file password-protected ho sakti hai ya purani .xls hai"** — remove the password
+  in Excel and save as `.xlsx` or CSV; `.xls` is rejected with a convert message.
+- **"File me invoices wali sheet/columns nahi mile"** — wrong sheet or header names.
+  Check `docs/pilot/ledger-column-reference.md` or use `/template`.
+- **"amount not a number" / "amount must be greater than 0"** — amounts may include `₹`
+  and commas but must be numeric and > 0.
+- **"phone invalid"** — phone must have 10 digits (auto `+91`) or 12 digits starting `91`;
+  digits only after stripping separators.
+- **"email invalid"** — missing `@` or whitespace.
+- **"invalid due date"** — accepted: `DD-MM-YYYY`, `DD/MM/YYYY`, `YYYY-MM-DD`,
+  `YYYY/MM/DD`, `DD-MM-YY`, Excel date cells/serials.
+- **"dup invoice (pehle row N me)"** — same `(shop, invoice_no)` appears twice in one
+  file; later row is rejected. Existing DB invoices are skipped, not duplicated.
+- **"File 10 MB se badi hai"** — raise `IMPORT_MAX_MB` or split the file.
+- **"Kya data hai? 1) Master..."** — type ambiguous; answer 1/2/3/4.
+- **"Import preview nahi bana: ..."** — parse failed; the failed attempt is kept in
+  `imports` with `status='failed'` and `error_message`.
+- **Customer bot upload rejected** — ledger files only go to the owner bot.
+- **"CUSTOMER_BOT_USERNAME configure nahi hai"** — set it in `.env`, restart the app.
+- **Token expired/used** — links are single-use and expire after
+  `IMPORT_TOKEN_TTL_DAYS`; run `/link <shop>` again for a fresh link.
+
 ## 1. One-time setup
 
 1. Fill `.env` locally (never commit it):

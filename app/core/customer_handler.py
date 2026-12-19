@@ -29,6 +29,7 @@ from app.models import (
 )
 from app.models.db import session_scope
 from app.obs.sentry import set_scope_tags
+from app.services.shop_links import normalize_command, redeem_link_token, resolve_shop
 
 VALID_INTENTS = {
     "promise_pay",
@@ -193,6 +194,158 @@ async def _update_target(
     return row.campaign_id
 
 
+def _numeric_id(value: object) -> int:
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        return -1
+
+
+async def _send_customer(mcp: Any, chat_id: str, text: str) -> None:
+    await mcp.call(
+        "messaging",
+        "send_outbound",
+        {"chat_id": chat_id, "kind": "text", "text": text},
+    )
+
+
+async def _handle_start_or_dev(
+    *,
+    mcp: Any,
+    bid: str,
+    chat_id: str,
+    inbound: InboundMessage,
+    command: str,
+    arg: str,
+) -> dict:
+    settings = get_settings()
+    numeric = _numeric_id(inbound.sender_id or inbound.chat_id)
+    if numeric == -1 and chat_id.lstrip("-").isdigit():
+        numeric = int(chat_id)
+
+    if command == "/dev_link":
+        if settings.env != "dev":
+            reply = "Yeh command available nahi hai."
+            await _send_customer(mcp, chat_id, reply)
+            return {"ok": False, "error": "dev only", "reply": reply}
+        async with session_scope() as s:
+            shop = await resolve_shop(s, bid, arg)
+            if shop is None:
+                reply = "Shop nahi mili. Use: /dev_link <shop name ya id>"
+                await _send_customer(mcp, chat_id, reply)
+                return {"ok": False, "error": "shop not found", "reply": reply}
+            shop.telegram_chat_id = numeric
+            shop_id, shop_name = shop.id, shop.name
+            await log_audit(
+                s,
+                bid,
+                "customer.dev_link",
+                actor_type="dev",
+                actor_id=str(numeric),
+                entity_type="shop",
+                entity_id=shop_id,
+            )
+        reply = f"Dev link ho gaya: {shop_name}"
+        await _send_customer(mcp, chat_id, reply)
+        return {"ok": True, "linked": True, "shop_id": shop_id, "reply": reply}
+
+    if arg.startswith("link_"):
+        token = arg[5:].strip()
+        async with session_scope() as s:
+            shop, reason = await redeem_link_token(s, bid, token, numeric)
+            if shop is None:
+                shop_id, shop_name = None, None
+                await log_audit(
+                    s,
+                    bid,
+                    "customer.link_failed",
+                    actor_type="unknown",
+                    actor_id=str(numeric),
+                    details={"reason": reason},
+                )
+            else:
+                shop_id, shop_name = shop.id, shop.name
+                await log_audit(
+                    s,
+                    bid,
+                    "customer.linked",
+                    actor_type="shop",
+                    actor_id=shop_id,
+                    entity_type="shop",
+                    entity_id=shop_id,
+                    details={"telegram_id": numeric},
+                )
+        if shop is None:
+            reply = {
+                "expired": "Yeh link expire ho gaya hai. Kripya owner se naya link maangein.",
+                "used": "Yeh link pehle use ho chuka hai. Kripya owner se naya link maangein.",
+                "invalid": "Yeh link valid nahi hai. Kripya owner se naya link maangein.",
+            }.get(str(reason), "Yeh link valid nahi hai.")
+            await _send_customer(mcp, chat_id, reply)
+            return {"ok": False, "error": reason, "reply": reply}
+        reply = f"{shop_name} ke naam se linked ho gaya ✅"
+        await _send_customer(mcp, chat_id, reply)
+        async with session_scope() as s:
+            s.add(
+                Interaction(
+                    business_id=bid,
+                    shop_id=shop_id,
+                    channel=inbound.channel,
+                    direction="inbound",
+                    role="shop",
+                    text=inbound.text or "",
+                    meta_json={"sender_id": str(inbound.sender_id), "linked": True},
+                )
+            )
+            owners = list(
+                (
+                    await s.execute(
+                        select(OwnerUser.telegram_id).where(
+                            OwnerUser.business_id == bid, OwnerUser.role == "owner"
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        for owner_tg in owners:
+            await mcp.call(
+                "messaging",
+                "send_outbound",
+                {
+                    "chat_id": str(owner_tg),
+                    "kind": "text",
+                    "text": f"{shop_name} linked ✅",
+                },
+            )
+        return {"ok": True, "linked": True, "shop_id": shop_id, "reply": reply}
+
+    async with session_scope() as s:
+        shop = await shop_for_chat(s, bid, numeric)
+        if shop is None:
+            await log_audit(
+                s, bid, "customer.unknown_chat", actor_type="unknown", actor_id=chat_id
+            )
+            reply = (
+                "Namaste! Aapka shop humare paas linked nahi hai. "
+                "Kripya owner se apna link maangein."
+            )
+            await _send_customer(mcp, chat_id, reply)
+            return {"ok": False, "error": "shop not found", "reply": reply}
+        shop_id, shop_name = shop.id, shop.name
+        await log_audit(
+            s,
+            bid,
+            "customer.start",
+            actor_type="shop",
+            actor_id=shop_id,
+            details={"telegram_id": numeric},
+        )
+    reply = f"Namaste {shop_name} ji"
+    await _send_customer(mcp, chat_id, reply)
+    return {"ok": True, "linked": False, "shop_id": shop_id, "reply": reply}
+
+
 async def handle_customer_message(
     *,
     mcp: Any,
@@ -205,6 +358,30 @@ async def handle_customer_message(
     set_scope_tags(business_id=bid, channel="customer")
     chat_id = str(inbound.chat_id)
     text = (inbound.text or "").strip()
+
+    if inbound.attachments:
+        reply_text = "Yeh customer bot hai. Ledger file owner ko owner bot par bhejein."
+        await mcp.call(
+            "messaging",
+            "send_outbound",
+            {"chat_id": chat_id, "kind": "text", "text": reply_text},
+        )
+        async with session_scope() as s:
+            await log_audit(
+                s,
+                bid,
+                "customer.upload_rejected",
+                actor_type="unknown",
+                actor_id=chat_id,
+                details={"attachments": len(inbound.attachments)},
+            )
+        return {"ok": False, "error": "uploads not supported on customer bot", "reply": reply_text}
+
+    command, command_arg = normalize_command(text)
+    if command in ("/start", "/dev_link"):
+        return await _handle_start_or_dev(
+            mcp=mcp, bid=bid, chat_id=chat_id, inbound=inbound, command=command, arg=command_arg
+        )
 
     async with session_scope() as s:
         try:

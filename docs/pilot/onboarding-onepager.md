@@ -5,6 +5,28 @@
 Wrang aapke udhaar (outstanding) payments WhatsApp/Telegram pe follow up karta hai.
 Aap approve karte ho, AI reminders bhejta hai, Razorpay se payment hota hai.
 
+
+## Day 1 — ledger upload (first wholesaler)
+
+1. **Export from your software** — Tally / Busy / Vyapar / Excel se Master (shops) aur
+   Invoices ka `.xlsx` ya `.csv` export nikalein. Jo columns samajh na aayein, unhein
+   waise hi chhod dein; Wrang matching column naam dhoondh lega
+   (`docs/pilot/ledger-column-reference.md`).
+2. **Send the file to the owner bot** (`@wrang_owner_bot`) on Telegram. `/template`
+   se sample file bhi mil sakti hai. File 10 MB se chhoti honi chahiye.
+3. **Check the preview card** — valid rows, issues with row numbers, kitni shops pehle
+   se hain, total outstanding aur nayi shops. Galtiyan ho to **Download errors CSV**
+   lein, file theek karke dobara bhejein, ya **Cancel** karein. Kuch bhi commit nahi
+   hota jab tak aap **Confirm Import** na dabayein.
+4. **Confirm Import** — sahi rows turant save ho jaati hain; galat rows skip hoti hain
+   aur audit ke liye `imports` me rehti hain.
+5. **Link your shops** — owner bot me `/link <shop ka naam ya id>` bhejein aur shop ko
+   `https://t.me/<customer_bot>?start=link_...` link forward karein. Shop ke link kholte
+   hi uska customer bot account link ho jayega aur aapko confirmation aayega. Link
+   single-use hai aur 7 din me expire hota hai.
+6. **Quick add** — ek-ek shop `/addshop Naya shop: Sharma Traders, 9876543210,
+   sharma@x.com` se bhi add ho sakti hai.
+
 ## Kya milega (What you get)
 
 - Automated payment reminders — sirf approved campaigns ke liye.

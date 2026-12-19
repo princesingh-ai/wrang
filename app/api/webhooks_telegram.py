@@ -11,8 +11,6 @@ from app.core.customer_handler import handle_customer_message
 from app.core.owner_orchestrator import handle_owner_message
 from app.llm.sarvam import SarvamClient
 from app.mcp_client import MCPClient
-from app.models.db import session_scope
-from app.services.ledger_import import import_bytes
 
 router = APIRouter()
 
@@ -30,30 +28,27 @@ async def _dispatch(role: str, update: dict[str, Any]) -> None:
     if adapter is None:
         return
     llm = SarvamClient(settings)
+    max_bytes = settings.import_max_mb * 1024 * 1024
     async with MCPClient(settings.business_id) as mcp:
 
         async def on_inbound(inbound) -> None:
             if role == "owner" and inbound.attachments:
-                doc = inbound.attachments[0]
-                if isinstance(doc, dict) and doc.get("file_id"):
-                    data = await adapter.download_file(doc["file_id"])
-                    async with session_scope() as s:
-                        summary = await import_bytes(
-                            s, settings.business_id, doc.get("file_name", "ledger.csv"), data
-                        )
-                    text = (
-                        f"Ledger import ho gaya: {summary['shops_created']} nayi shops, "
-                        f"{summary['invoices_created']} nayi invoices, "
-                        f"{summary['skipped']} skipped."
-                    )
-                    await mcp.call(
-                        "messaging",
-                        "send_outbound",
-                        {"chat_id": inbound.chat_id, "kind": "text", "text": text},
-                    )
-                else:
-                    await handle_owner_message(mcp=mcp, llm=llm, inbound=inbound)
-            elif role == "owner":
+                docs = []
+                for doc in inbound.attachments:
+                    if not isinstance(doc, dict) or not doc.get("file_id"):
+                        continue
+                    item = dict(doc)
+                    size = int(doc.get("file_size") or 0)
+                    if size and size > max_bytes:
+                        item["_too_large"] = True
+                    else:
+                        try:
+                            item["_data"] = await adapter.download_file(doc["file_id"])
+                        except Exception:  # noqa: BLE001
+                            item["_download_error"] = True
+                    docs.append(item)
+                inbound.attachments = docs
+            if role == "owner":
                 await handle_owner_message(mcp=mcp, llm=llm, inbound=inbound)
             else:
                 await handle_customer_message(mcp=mcp, llm=llm, inbound=inbound)

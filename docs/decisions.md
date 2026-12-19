@@ -205,3 +205,15 @@ Risky 3 / 9 / ₹45,000; New shop 2 / 2 / ₹8,000.
 | D23 | APScheduler daily summary at `DAILY_SUMMARY_HOUR_IST` | Owner gets one deterministic digest |
 | D24 | Dev-only Razorpay simulator gated by `ENV=dev` | Test settlement without live keys |
 | D25 | Pilot scope excludes WhatsApp, live Razorpay, Tally, voice, orders/docs agents, own UI, auto-approve | Keeps the pilot small and reviewable |
+
+
+## Data import + deep-link decisions (PR feat/data-import)
+
+| # | Decision | Rationale |
+|---|----------|-----------|
+| D26 | Imports live in a new `mcp_servers/imports` server, not the ledger server | Ledger stays read-only; upload/preview/commit/cancel is a separate write-heavy workflow with file storage and its own audit trail |
+| D27 | Fuzzy column mapping is deterministic: normalize headers (lowercase, strip spaces/punctuation) and match an alias dictionary; unknown columns stay in `raw_json`; low confidence asks owner 1/2/3/4 | Owner exports vary wildly across Tally/Busy/Excel; an LLM must never guess columns or row validity |
+| D28 | Shop dedupe: `external_id` when present, else `lower(trim(name))` within the business; within-file shop rows merge. Invoice dedupe: `(shop_id, invoice_no)`; later duplicate row in the same file is invalid; existing invoice is skipped | Re-uploads update contacts without duplicating shops; a re-uploaded invoice is never double-counted and the first occurrence wins |
+| D29 | Deep-link token = 16-char alphanumeric random, stored in `shop_link_tokens`, single-use (`used_at`), expires after `IMPORT_TOKEN_TTL_DAYS` (default 7); URL uses `CUSTOMER_BOT_USERNAME` | Short, unguessable, time-boxed link can be forwarded by the owner without SQL; link is only in owner bot UI and `get_shop_link` tool, never in the LLM prompt/history |
+| D30 | Import files stored under `IMPORT_DIR/<business_id>/<import_id>_<filename>` (default `./data/imports`, gitignored); files older than 30 days deleted on startup; DB audit rows kept, failed parses stored as `imports.status='failed'` + `error_message` | Keeps repo root clean, bounds disk use, and preserves who uploaded what even when parsing fails |
+| D31 | Row validity, amount parsing, date parsing, phone normalization, and totals are deterministic code in `app/services/ledger_import.py`; invalid rows are marked `invalid` and skipped while valid rows still commit | Owner sees row-level errors and can fix/re-upload; LLM never decides money or validity |

@@ -1,5 +1,6 @@
 """Seed dev data: 15 shops, 50 invoices, deterministic trust-score history."""
 
+import argparse
 import asyncio
 from datetime import date, datetime, timedelta
 
@@ -148,6 +149,7 @@ async def seed_business(
     business_name: str,
     owner_ids: list[int],
     today: date | None = None,
+    empty: bool = False,
 ) -> None:
     today = today or date.today()
     now = utcnow()
@@ -158,7 +160,7 @@ async def seed_business(
 
     inv_seq = 0
     pay_seq = 0
-    for idx, spec in enumerate(SHOPS, start=1):
+    for idx, spec in enumerate([] if empty else SHOPS, start=1):
         shop = Shop(
             business_id=business_id,
             name=spec["name"],
@@ -242,6 +244,11 @@ async def seed_business(
 
 
 async def main() -> None:
+    parser = argparse.ArgumentParser(description="Seed dev data")
+    parser.add_argument(
+        "--empty", action="store_true", help="create business/owner only, zero shops"
+    )
+    args = parser.parse_args()
     settings = get_settings()
     engine = get_engine()
     async with engine.begin() as conn:
@@ -249,9 +256,14 @@ async def main() -> None:
         await conn.run_sync(Base.metadata.create_all)
     async with session_scope() as session:
         await seed_business(
-            session, settings.business_id, settings.business_name, settings.owner_telegram_ids
+            session,
+            settings.business_id,
+            settings.business_name,
+            settings.owner_telegram_ids,
+            empty=args.empty,
         )
-    print(f"Seeded business {settings.business_id} ({settings.business_name})")
+    label = "empty business" if args.empty else "business"
+    print(f"Seeded {label} {settings.business_id} ({settings.business_name})")
 
 
 if __name__ == "__main__":

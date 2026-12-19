@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     telegram_customer_bot_token: str = ""
     telegram_webhook_secret: str = "dev-webhook-secret"
     owner_telegram_ids: Annotated[list[int], NoDecode] = []
+    customer_bot_username: str = ""
+    import_max_mb: int = 10
+    import_token_ttl_days: int = 7
+    import_dir: str = "./data/imports"
 
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""

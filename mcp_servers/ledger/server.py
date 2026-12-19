@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 
 from app.models import Payment, Shop
 from app.models.db import session_scope
+from app.services.shop_links import build_link_url, create_link_token
 from mcp_servers.common.db import audit
 from mcp_servers.common.envelope import err, ok
 from mcp_servers.common.ledger_calc import (
@@ -125,6 +126,35 @@ async def get_shop_score(shop_id: str) -> dict:
             return ok(**score)
     except Exception as exc:  # noqa: BLE001
         return err(f"get_shop_score failed: {exc}")
+
+
+@mcp.tool()
+async def get_shop_link(shop_id: str) -> dict:
+    """Create a 16-char single-use deep-link token for a shop; returns url + expires_at."""
+    try:
+        async with session_scope() as s:
+            shop = (
+                await s.execute(
+                    select(Shop).where(Shop.id == shop_id, Shop.business_id == business_id())
+                )
+            ).scalar_one_or_none()
+            if shop is None:
+                return err("shop not found")
+            try:
+                row = await create_link_token(s, shop)
+                url = build_link_url(row.token)
+            except ValueError as exc:
+                return err(str(exc))
+            await audit(
+                s,
+                "tool.get_shop_link",
+                entity_type="shop",
+                entity_id=shop_id,
+                details={"expires_at": row.expires_at.isoformat()},
+            )
+            return ok(url=url, expires_at=row.expires_at.isoformat())
+    except Exception as exc:  # noqa: BLE001
+        return err(f"get_shop_link failed: {exc}")
 
 
 @mcp.tool()

@@ -1,11 +1,13 @@
 """Owner assistant flow: allowlist, approval buttons/typed approval, P1 loop, audit."""
 
+import re
 from typing import Any
 
 from sqlalchemy import select
 
 from app.channels.base import InboundMessage, action_button
 from app.config import get_settings
+from app.core import owner_import, owner_tools
 from app.core.approval_gate import pending_campaigns, record_approval
 from app.core.audit import log_audit
 from app.core.router import owner_for_telegram
@@ -14,6 +16,7 @@ from app.models import Business, Campaign, Interaction
 from app.models.db import session_scope
 from app.obs.logging import log_event
 from app.obs.sentry import set_scope_tags
+from app.services.shop_links import normalize_command, resolve_shop
 
 APPROVE_WORDS = {"approve", "approved", "haan", "ha", "yes", "ok", "ok approve"}
 REJECT_WORDS = {"reject", "rejected", "cancel", "no", "nahi"}
@@ -134,6 +137,38 @@ async def handle_owner_message(
         )
         business_name = business.name if business else settings.business_name
 
+    if inbound.attachments:
+        return await owner_import.handle_owner_document(
+            mcp=mcp,
+            bid=bid,
+            chat_id=chat_id,
+            sender_id=sender_id,
+            inbound=inbound,
+        )
+
+    command, command_arg = normalize_command(text)
+    if inbound.action is None and command == "/link":
+        return await _handle_link_command(
+            mcp=mcp,
+            bid=bid,
+            chat_id=chat_id,
+            sender_id=sender_id,
+            query=command_arg,
+        )
+    if inbound.action is None and command == "/template":
+        return await owner_tools.handle_template(mcp=mcp, chat_id=chat_id)
+    if inbound.action is None and command == "/import":
+        return await owner_tools.handle_import_list(
+            mcp=mcp, bid=bid, chat_id=chat_id, sender_id=sender_id, arg=command_arg
+        )
+    if inbound.action is None and (
+        command == "/addshop" or re.match(r"^naya\s+shop\s*:", text, re.IGNORECASE)
+    ):
+        arg = command_arg if command == "/addshop" else text
+        return await owner_tools.handle_addshop(
+            mcp=mcp, bid=bid, chat_id=chat_id, sender_id=sender_id, arg=arg
+        )
+
     action = _parse_action(inbound.action or "")
     if action is not None:
         return await _handle_action(
@@ -147,6 +182,17 @@ async def handle_owner_message(
         )
 
     normalized = text.lower().strip(" .!")
+    if normalized in owner_import.TYPE_CHOICES:
+        pending = await owner_import.latest_awaiting_type(bid)
+        if pending is not None:
+            return await owner_import.handle_type_choice(
+                mcp=mcp,
+                bid=bid,
+                chat_id=chat_id,
+                sender_id=sender_id,
+                pending=pending,
+                import_type=owner_import.TYPE_CHOICES[normalized],
+            )
     if normalized in APPROVE_WORDS:
         return await _typed_approve(mcp=mcp, bid=bid, chat_id=chat_id, sender_id=sender_id)
     if normalized in REJECT_WORDS:
@@ -278,6 +324,23 @@ async def _handle_action(
     entity_id: str,
     business_name: str,
 ) -> dict:
+    if action == "import_preview":
+        return await owner_tools.handle_repreview_action(
+            mcp=mcp,
+            bid=bid,
+            chat_id=chat_id,
+            sender_id=sender_id,
+            import_id=entity_id,
+        )
+    if action in ("import_confirm", "import_cancel", "import_errors_csv"):
+        return await owner_import.handle_import_action(
+            mcp=mcp,
+            bid=bid,
+            chat_id=chat_id,
+            sender_id=sender_id,
+            action=action,
+            import_id=entity_id,
+        )
     if action == "approve":
         return await _approve_and_send(
             mcp, bid, chat_id, sender_id, entity_id, via="button"
@@ -323,6 +386,42 @@ async def _handle_action(
     reply = "Yeh action samajh nahi aaya."
     await _send_owner(mcp, chat_id, reply)
     return {"ok": False, "reply": reply}
+
+
+async def _handle_link_command(
+    *, mcp: Any, bid: str, chat_id: str, sender_id: str, query: str
+) -> dict:
+    if not query:
+        reply = "Use: /link <shop name ya id>"
+        await _send_owner(mcp, chat_id, reply)
+        return {"ok": False, "reply": reply}
+    async with session_scope() as s:
+        shop = await resolve_shop(s, bid, query)
+        await log_audit(
+            s,
+            bid,
+            "shop.link_requested",
+            actor_type="owner",
+            actor_id=sender_id,
+            entity_type="shop",
+            entity_id=shop.id if shop else None,
+            details={"query": query},
+        )
+    if shop is None:
+        reply = f"Shop nahi mili: {query}"
+        await _send_owner(mcp, chat_id, reply)
+        return {"ok": False, "reply": reply}
+    res = await mcp.call("ledger", "get_shop_link", {"shop_id": shop.id})
+    if not res.get("ok"):
+        reply = f"Link nahi bana: {res.get('error', 'unknown error')}"
+        await _send_owner(mcp, chat_id, reply)
+        return {"ok": False, "reply": reply}
+    reply = (
+        f"{shop.name} ka link:\n{res['url']}\n\n"
+        "Shop ko ye link bhejo. Link 7 din se pehle ek baar use ho sakta hai."
+    )
+    await _send_owner(mcp, chat_id, reply)
+    return {"ok": True, "reply": reply, "url": res["url"], "expires_at": res["expires_at"]}
 
 
 async def _typed_approve(mcp: Any, bid: str, chat_id: str, sender_id: str) -> dict:

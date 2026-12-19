@@ -8,9 +8,12 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
+    Numeric,
     String,
     Text,
+    func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -25,6 +28,10 @@ class Shop(Base):
     business_id: Mapped[str] = mapped_column(ForeignKey("businesses.id"), index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    whatsapp_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    credit_limit: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
+    external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     language_pref: Mapped[str] = mapped_column(String(16), default="hinglish")
     responsiveness: Mapped[float] = mapped_column(Float, default=0.5)
     telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
@@ -115,3 +122,37 @@ class PaymentLink(Base):
     expires_at: Mapped[DateTime | None] = mapped_column(DateTime, nullable=True)
     notes_json: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[DateTime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class Transaction(Base):
+    __tablename__ = "transactions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    business_id: Mapped[str] = mapped_column(ForeignKey("businesses.id"), index=True)
+    shop_id: Mapped[str | None] = mapped_column(ForeignKey("shops.id"), nullable=True, index=True)
+    transaction_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    amount: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
+    mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reference: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    invoice_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[DateTime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class Order(Base):
+    __tablename__ = "orders"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    business_id: Mapped[str] = mapped_column(ForeignKey("businesses.id"), index=True)
+    shop_id: Mapped[str | None] = mapped_column(ForeignKey("shops.id"), nullable=True, index=True)
+    order_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    order_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    amount: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
+    status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    items_json: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[DateTime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+Index("ix_shops_business_external_id", Shop.business_id, Shop.external_id, unique=True)
+Index("ix_shops_business_lower_name", Shop.business_id, func.lower(Shop.name))

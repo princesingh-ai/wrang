@@ -6,7 +6,15 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import Bot, Dispatcher
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    Update,
+)
+from httpx import AsyncClient
 
 from app.channels.base import ChannelAdapter, InboundMessage, OutboundMessage
 from app.config import get_settings
@@ -63,7 +71,18 @@ class TelegramAdapter(ChannelAdapter):
                 raise ValueError("document message requires document_url")
             if message.text:
                 await self.bot.send_message(chat_id=chat_id, text=message.text)
-            await self.bot.send_document(chat_id=chat_id, document=message.document_url)
+            if message.document_url.startswith(("http://", "https://")):
+                # Telegram cannot fetch Quick Tunnel URLs; upload bytes ourselves.
+                async with AsyncClient(timeout=20.0, follow_redirects=True) as client:
+                    resp = await client.get(message.document_url)
+                    resp.raise_for_status()
+                filename = (
+                    message.document_url.split("?", 1)[0].rsplit("/", 1)[-1] or "document"
+                )
+                document: Any = BufferedInputFile(resp.content, filename=filename)
+            else:
+                document = message.document_url
+            await self.bot.send_document(chat_id=chat_id, document=document)
             return
         await self.bot.send_message(chat_id=chat_id, text=message.text)
 
