@@ -22,6 +22,7 @@ SERVERS: dict[str, str] = {
     "campaigns": "mcp_servers.campaigns.server",
     "payments": "mcp_servers.payments.server",
     "messaging": "mcp_servers.messaging.server",
+    "imports": "mcp_servers.imports.server",
 }
 
 ALLOWED_TOOLS: dict[str, set[str]] = {
@@ -42,6 +43,13 @@ ALLOWED_TOOLS: dict[str, set[str]] = {
         "mark_payment_reversed",
     },
     "messaging": {"send_outbound"},
+    "imports": {
+        "detect_import_type",
+        "preview_import",
+        "commit_import",
+        "cancel_import",
+        "list_imports",
+    },
 }
 
 TOOL_CATALOG: dict[str, str] = {
@@ -60,6 +68,11 @@ TOOL_CATALOG: dict[str, str] = {
     "get_unverified_claims": "payments.get_unverified_claims()",
     "allocate_payment": "payments.allocate_payment(payment_id, invoice_ids[])",
     "mark_payment_reversed": "payments.mark_payment_reversed(payment_id, reason)",
+    "detect_import_type": "imports.detect_import_type(file_preview)",
+    "preview_import": "imports.preview_import(file_id, type)",
+    "commit_import": "imports.commit_import(import_id)",
+    "cancel_import": "imports.cancel_import(import_id)",
+    "list_imports": "imports.list_imports(limit?)",
 }
 
 
@@ -116,6 +129,10 @@ class MCPClient:
                 "RAZORPAY_WEBHOOK_SECRET": settings.razorpay_webhook_secret,
                 "RAZORPAY_TEST_MODE": str(settings.razorpay_test_mode).lower(),
                 "DAILY_SUMMARY_HOUR_IST": str(settings.daily_summary_hour_ist),
+                "CUSTOMER_BOT_USERNAME": settings.customer_bot_username,
+                "IMPORT_MAX_MB": str(settings.import_max_mb),
+                "IMPORT_TOKEN_TTL_DAYS": str(settings.import_token_ttl_days),
+                "IMPORT_DIR": settings.import_dir,
                 "PYTHONPATH": str(ROOT) + os.pathsep + env.get("PYTHONPATH", ""),
             }
         )
