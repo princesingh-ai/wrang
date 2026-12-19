@@ -1,12 +1,13 @@
 """Owner assistant flow: allowlist, approval buttons/typed approval, P1 loop, audit."""
 
+import re
 from typing import Any
 
 from sqlalchemy import select
 
 from app.channels.base import InboundMessage, action_button
 from app.config import get_settings
-from app.core import owner_import
+from app.core import owner_import, owner_tools
 from app.core.approval_gate import pending_campaigns, record_approval
 from app.core.audit import log_audit
 from app.core.router import owner_for_telegram
@@ -153,6 +154,19 @@ async def handle_owner_message(
             chat_id=chat_id,
             sender_id=sender_id,
             query=command_arg,
+        )
+    if inbound.action is None and command == "/template":
+        return await owner_tools.handle_template(mcp=mcp, chat_id=chat_id)
+    if inbound.action is None and command == "/import":
+        return await owner_tools.handle_import_list(
+            mcp=mcp, bid=bid, chat_id=chat_id, sender_id=sender_id, arg=command_arg
+        )
+    if inbound.action is None and (
+        command == "/addshop" or re.match(r"^naya\s+shop\s*:", text, re.IGNORECASE)
+    ):
+        arg = command_arg if command == "/addshop" else text
+        return await owner_tools.handle_addshop(
+            mcp=mcp, bid=bid, chat_id=chat_id, sender_id=sender_id, arg=arg
         )
 
     action = _parse_action(inbound.action or "")
@@ -310,6 +324,14 @@ async def _handle_action(
     entity_id: str,
     business_name: str,
 ) -> dict:
+    if action == "import_preview":
+        return await owner_tools.handle_repreview_action(
+            mcp=mcp,
+            bid=bid,
+            chat_id=chat_id,
+            sender_id=sender_id,
+            import_id=entity_id,
+        )
     if action in ("import_confirm", "import_cancel", "import_errors_csv"):
         return await owner_import.handle_import_action(
             mcp=mcp,
