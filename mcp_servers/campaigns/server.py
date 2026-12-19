@@ -40,6 +40,21 @@ mcp = MCPServer("wrang-campaigns")
 LABEL_RANK = {"Reliable": 0, "Okay": 1, "Risky": 2, "new": 3, "New": 3}
 
 
+def _format_inr(value: object) -> str:
+    rupees = int(round(float(value or 0)))
+    text = str(abs(rupees))
+    if len(text) > 3:
+        head, tail = text[:-3], text[-3:]
+        groups: list[str] = []
+        while len(head) > 2:
+            groups.insert(0, head[-2:])
+            head = head[:-2]
+        if head:
+            groups.insert(0, head)
+        text = ",".join(groups) + "," + tail
+    return ("-" if rupees < 0 else "") + "₹" + text
+
+
 async def _shop_score_for_campaign(s, shop: Shop) -> dict:
     has_tx = (
         await s.execute(
@@ -103,12 +118,21 @@ async def plan_collection_campaign(target_amount: float, segment: str | None = N
             remaining = target_paise
             total_eligible = sum(out for _, out, _ in candidates)
             result = []
+            warnings: list[str] = []
+            new_count = 0
             for shop, out, score in candidates:
                 ask = min(out, remaining) if remaining > 0 else 0
                 remaining -= ask
                 over_limit = bool(
                     shop.credit_limit and out > to_paise(shop.credit_limit)
                 )
+                if over_limit:
+                    warnings.append(
+                        f"⚠️ {shop.name}: outstanding {_format_inr(to_rupees(out))} "
+                        f"over credit limit {_format_inr(shop.credit_limit)}"
+                    )
+                if str(score["label"] or "").strip().lower() == "new":
+                    new_count += 1
                 result.append(
                     {
                         "shop_id": shop.id,
@@ -121,6 +145,11 @@ async def plan_collection_campaign(target_amount: float, segment: str | None = N
                         "suggested_ask": to_rupees(ask),
                     }
                 )
+            if new_count:
+                warnings.append(
+                    f"⚠️ {new_count} shops ka track record nahi hai (New) — "
+                    "ranking sirf outstanding ke hisaab se"
+                )
             shortfall = max(0, target_paise - total_eligible)
             await audit(
                 s,
@@ -131,6 +160,7 @@ async def plan_collection_campaign(target_amount: float, segment: str | None = N
                 target=to_rupees(target_paise),
                 candidates=result,
                 shortfall=to_rupees(shortfall),
+                warnings=warnings,
             )
     except Exception as exc:  # noqa: BLE001
         return err(f"plan_collection_campaign failed: {exc}")

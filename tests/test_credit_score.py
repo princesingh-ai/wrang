@@ -1,3 +1,4 @@
+import json
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -253,6 +254,10 @@ async def test_campaign_uses_stored_score_flags_over_limit_and_new_last(
     assert by_id[late_id]["label"] == late_label
     assert by_id[new_id]["label"] == "New"
     assert by_id[sharma.id]["risk_flag"] == "over_limit"
+    assert any(
+        "Sharma Traders: outstanding" in warning and "over credit limit" in warning
+        for warning in plan["warnings"]
+    )
     assert by_id[new_id]["risk_flag"] is None
     ranks = {"Reliable": 0, "Okay": 1, "Risky": 2, "New": 3, "new": 3}
     positions = [ranks.get(row["label"], 9) for row in plan["candidates"]]
@@ -299,3 +304,77 @@ async def test_owner_score_override_and_reset_commands(db_env, mcp_client):
             shop = await s.get(Shop, shop_id)
             assert shop.credibility_label == "Reliable"
             assert shop.score_override_label is None
+
+
+async def test_owner_orchestrator_surfaces_tool_warnings_outside_llm(db_env):
+    warning = "⚠️ Sharma Traders: outstanding ₹62,000 over credit limit ₹10,000"
+
+    class WarningMCP:
+        async def call(self, server, tool, args):
+            if tool == "plan_collection_campaign":
+                return {
+                    "ok": True,
+                    "target": 100000,
+                    "candidates": [],
+                    "shortfall": 0,
+                    "warnings": [warning],
+                }
+            return {"ok": True}
+
+    class QueueLLM:
+        def __init__(self):
+            self.outputs = [
+                json.dumps(
+                    {
+                        "type": "tool_call",
+                        "tool": "plan_collection_campaign",
+                        "args": {"target_amount": 100000},
+                    }
+                ),
+                json.dumps({"type": "final", "message": "Shortlist: Sharma Traders."}),
+            ]
+
+        async def complete(self, messages, temperature=0.2, **kwargs):
+            return self.outputs.pop(0)
+
+    res = await handle_owner_message(
+        mcp=WarningMCP(), llm=QueueLLM(), inbound=_owner("2 lakh collect karo")
+    )
+    assert res["ok"]
+    assert res["reply"].startswith(warning)
+    assert "Shortlist: Sharma Traders." in res["reply"]
+
+
+async def test_campaign_all_new_warns_and_is_not_empty(db_env, mcp_client):
+    await _make_scored_shop("New Shop A", count=1, late_days=0)
+    await _make_scored_shop("New Shop B", count=1, late_days=0)
+    async with session_scope() as s:
+        for name, amount in (("New Shop A", 500000), ("New Shop B", 250000)):
+            shop = (
+                await s.execute(select(Shop).where(Shop.name == name))
+            ).scalar_one()
+            s.add(
+                Invoice(
+                    business_id="biz_demo",
+                    shop_id=shop.id,
+                    invoice_no=f"{name}-OPEN",
+                    amount_paise=amount,
+                    due_date=TODAY - timedelta(days=5),
+                    status="open",
+                )
+            )
+    async with mcp_client() as mcp:
+        plan = await mcp.call(
+            "campaigns",
+            "plan_collection_campaign",
+            {"target_amount": 100000, "segment": "new"},
+        )
+    assert plan["ok"] and plan["candidates"]
+    assert all(
+        str(row["label"]).lower() == "new" for row in plan["candidates"]
+    )
+    expected = (
+        f"⚠️ {len(plan['candidates'])} shops ka track record nahi hai (New) "
+        "— ranking sirf outstanding ke hisaab se"
+    )
+    assert expected in plan["warnings"]

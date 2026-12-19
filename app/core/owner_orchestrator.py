@@ -220,6 +220,17 @@ async def handle_owner_message(
         history=history,
     )
     reply = result.message or "Abhi koi jawab nahi bana. Kripya dobara try karein."
+    warnings: list[str] = []
+    for tool_call in result.tool_calls:
+        tool_result = tool_call.get("result") if isinstance(tool_call, dict) else None
+        if not isinstance(tool_result, dict):
+            continue
+        for warning in tool_result.get("warnings") or []:
+            line = str(warning).strip()
+            if line and line not in warnings:
+                warnings.append(line)
+    if warnings:
+        reply = "\n".join(warnings) + "\n\n" + reply
 
     actions: list[dict] = []
     async with session_scope() as s:
