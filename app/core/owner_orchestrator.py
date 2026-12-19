@@ -15,6 +15,7 @@ from app.models import Business, Campaign, Interaction
 from app.models.db import session_scope
 from app.obs.logging import log_event
 from app.obs.sentry import set_scope_tags
+from app.services.shop_links import normalize_command, resolve_shop
 
 APPROVE_WORDS = {"approve", "approved", "haan", "ha", "yes", "ok", "ok approve"}
 REJECT_WORDS = {"reject", "rejected", "cancel", "no", "nahi"}
@@ -142,6 +143,16 @@ async def handle_owner_message(
             chat_id=chat_id,
             sender_id=sender_id,
             inbound=inbound,
+        )
+
+    command, command_arg = normalize_command(text)
+    if inbound.action is None and command == "/link":
+        return await _handle_link_command(
+            mcp=mcp,
+            bid=bid,
+            chat_id=chat_id,
+            sender_id=sender_id,
+            query=command_arg,
         )
 
     action = _parse_action(inbound.action or "")
@@ -353,6 +364,42 @@ async def _handle_action(
     reply = "Yeh action samajh nahi aaya."
     await _send_owner(mcp, chat_id, reply)
     return {"ok": False, "reply": reply}
+
+
+async def _handle_link_command(
+    *, mcp: Any, bid: str, chat_id: str, sender_id: str, query: str
+) -> dict:
+    if not query:
+        reply = "Use: /link <shop name ya id>"
+        await _send_owner(mcp, chat_id, reply)
+        return {"ok": False, "reply": reply}
+    async with session_scope() as s:
+        shop = await resolve_shop(s, bid, query)
+        await log_audit(
+            s,
+            bid,
+            "shop.link_requested",
+            actor_type="owner",
+            actor_id=sender_id,
+            entity_type="shop",
+            entity_id=shop.id if shop else None,
+            details={"query": query},
+        )
+    if shop is None:
+        reply = f"Shop nahi mili: {query}"
+        await _send_owner(mcp, chat_id, reply)
+        return {"ok": False, "reply": reply}
+    res = await mcp.call("ledger", "get_shop_link", {"shop_id": shop.id})
+    if not res.get("ok"):
+        reply = f"Link nahi bana: {res.get('error', 'unknown error')}"
+        await _send_owner(mcp, chat_id, reply)
+        return {"ok": False, "reply": reply}
+    reply = (
+        f"{shop.name} ka link:\n{res['url']}\n\n"
+        "Shop ko ye link bhejo. Link 7 din se pehle ek baar use ho sakta hai."
+    )
+    await _send_owner(mcp, chat_id, reply)
+    return {"ok": True, "reply": reply, "url": res["url"], "expires_at": res["expires_at"]}
 
 
 async def _typed_approve(mcp: Any, bid: str, chat_id: str, sender_id: str) -> dict:

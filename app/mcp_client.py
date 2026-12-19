@@ -26,7 +26,13 @@ SERVERS: dict[str, str] = {
 }
 
 ALLOWED_TOOLS: dict[str, set[str]] = {
-    "ledger": {"find_shop", "get_outstanding", "get_shop_score", "get_business_summary"},
+    "ledger": {
+        "find_shop",
+        "get_outstanding",
+        "get_shop_score",
+        "get_business_summary",
+        "get_shop_link",
+    },
     "campaigns": {
         "plan_collection_campaign",
         "draft_campaign",
@@ -57,6 +63,7 @@ TOOL_CATALOG: dict[str, str] = {
     "get_outstanding": "ledger.get_outstanding(shop_id?, min_days_overdue?, limit?)",
     "get_shop_score": "ledger.get_shop_score(shop_id)",
     "get_business_summary": "ledger.get_business_summary()",
+    "get_shop_link": "ledger.get_shop_link(shop_id)",
     "plan_collection_campaign": ("campaigns.plan_collection_campaign(target_amount, segment?)"),
     "draft_campaign": "campaigns.draft_campaign(shop_ids[], terms)",
     "send_campaign": "campaigns.send_campaign(campaign_id)",
