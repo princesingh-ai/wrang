@@ -177,8 +177,8 @@ async def test_dedupe_invoices_existing_and_within_file(db_env):
         shop_name, existing_no = shop.name, inv.invoice_no
     csv_data = (
         "Shop Name,Invoice No,Amount,Due Date\n"
-        f"{shop_name},{existing_no},500,12-01-2027\n"
-        f"{shop_name},NEW-DUP,600,12-01-2027\n"
+        f"{shop_name},{existing_no.lower()},500,12-01-2027\n"
+        f"{shop_name},new-dup,600,12-01-2027\n"
         f"{shop_name},NEW-DUP,700,12-01-2027\n"
     ).encode()
     async with session_scope() as s:
@@ -194,7 +194,7 @@ async def test_dedupe_invoices_existing_and_within_file(db_env):
         assert out["imported_invoices"] == 1 and out["skipped_rows"] == 1
         count_new = (
             await s.execute(select(func.count()).select_from(Invoice).where(
-                Invoice.invoice_no == "NEW-DUP"
+                func.lower(Invoice.invoice_no) == "new-dup"
             ))
         ).scalar_one()
         assert count_new == 1

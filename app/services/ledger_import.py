@@ -415,6 +415,10 @@ def _shop_identity(parsed: dict[str, Any]) -> tuple[str, str]:
     return ("name", str(parsed.get("shop_name", "")).strip().lower())
 
 
+def _invoice_key(invoice_no: Any) -> str:
+    return str(invoice_no).strip().lower()
+
+
 def parse_row(entity_type: str, row: RawRow, mapping: dict[str, str]) -> tuple[dict, list[str]]:
     values = _mapped(row, mapping)
     parsed: dict[str, Any] = {}
@@ -575,7 +579,7 @@ async def preview_import(
             )
         )
     ).all()
-    existing_invoices = {(sid, str(no).strip()) for sid, no in invoice_rows}
+    existing_invoices = {(sid, _invoice_key(no)) for sid, no in invoice_rows}
 
     valid_rows: list[dict] = []
     errors: list[dict] = []
@@ -595,7 +599,7 @@ async def preview_import(
         if "shop_name" in parsed or ("external_id" in parsed and entity_type == "invoices"):
             shop_key = _shop_identity(parsed)
         if entity_type == "invoices" and "invoice_no" in parsed and shop_key is not None:
-            key = (shop_key, parsed["invoice_no"].strip().lower())
+            key = (shop_key, _invoice_key(parsed["invoice_no"]))
             if key in seen_invoices:
                 row_errors.append(f"dup invoice (pehle row {seen_invoices[key]} me)")
             else:
@@ -631,7 +635,7 @@ async def preview_import(
                 parsed["_shop_key"] = list(canonical)
             if entity_type == "invoices":
                 shop_ref = existing_shop.id if existing_shop is not None else canonical
-                if (shop_ref, parsed["invoice_no"]) in existing_invoices:
+                if (shop_ref, _invoice_key(parsed["invoice_no"])) in existing_invoices:
                     invoices_existing += 1
                     parsed["_existing_invoice"] = True
                 else:
@@ -780,7 +784,7 @@ async def commit_import(session: AsyncSession, business_id: str, import_id: str)
     )
     by_ext, by_name = _existing_maps(shops)
     existing_invoices = {
-        (sid, str(no).strip())
+        (sid, _invoice_key(no))
         for sid, no in (
             await session.execute(
                 select(Invoice.shop_id, Invoice.invoice_no).where(
@@ -855,7 +859,7 @@ async def commit_import(session: AsyncSession, business_id: str, import_id: str)
             row.status = "committed"
             continue
         invoice_no = str(parsed["invoice_no"]).strip()
-        pair = (shop.id, invoice_no)
+        pair = (shop.id, _invoice_key(invoice_no))
         if pair in existing_invoices:
             skipped_rows += 1
             row.status = "skipped"
