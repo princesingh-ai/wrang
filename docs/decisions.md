@@ -217,3 +217,33 @@ Risky 3 / 9 / ₹45,000; New shop 2 / 2 / ₹8,000.
 | D29 | Deep-link token = 16-char alphanumeric random, stored in `shop_link_tokens`, single-use (`used_at`), expires after `IMPORT_TOKEN_TTL_DAYS` (default 7); URL uses `CUSTOMER_BOT_USERNAME` | Short, unguessable, time-boxed link can be forwarded by the owner without SQL; link is only in owner bot UI and `get_shop_link` tool, never in the LLM prompt/history |
 | D30 | Import files stored under `IMPORT_DIR/<business_id>/<import_id>_<filename>` (default `./data/imports`, gitignored); files older than 30 days deleted on startup; DB audit rows kept, failed parses stored as `imports.status='failed'` + `error_message` | Keeps repo root clean, bounds disk use, and preserves who uploaded what even when parsing fails |
 | D31 | Row validity, amount parsing, date parsing, phone normalization, and totals are deterministic code in `app/services/ledger_import.py`; invalid rows are marked `invalid` and skipped while valid rows still commit | Owner sees row-level errors and can fix/re-upload; LLM never decides money or validity |
+
+## Transactions import + credit score decisions (PR feat/transactions-credit)
+
+| # | Decision | Rationale |
+|---|----------|-----------|
+| D32 | Transactions import is deterministic in `ledger_import.py`: validate amount > 0, parse date, resolve shop by name or `external_id`; normalize method to `upi/cash/cheque/bank/wallet/other` and keep original in `raw_method` | Payment history must never be guessed by an LLM |
+| D33 | Dedupe transactions by `(business_id, external_id)` when `external_id` exists (unique partial index), else `(shop_id, transaction_date, amount, invoice_no)`. Existing rows are skipped on re-import. Preview warns when valid transaction rows lack both `external_id` and `reference` (`⚠️ N transactions have no transaction ID — re-import dedupe will use date+amount+invoice. Duplicate-looking rows will be skipped on re-import.`) and recommends a transaction ID / voucher number column | Idempotent re-uploads, no double-counted history; owner sees dedupe fallback risk |
+| D34 | A row carrying both invoice columns and payment columns splits into an invoice row plus a transaction row referencing the same `invoice_no` | One exported row often represents both the bill and its payment; split keeps both ledgers complete |
+| D35 | Score service `app/services/credit_score.py` is deterministic: `<5` credit transactions → `score=NULL`, label `New`; 5+ uses last 12 credit transactions and the last 12 paid invoices that have a matching credit transaction (same shop, case-insensitive `invoice_no`) for `on_time_pct` / `avg_days_late` (paid without a transaction, open and disputed invoices excluded from on-time denominator). `payment_consistency = max(0, 1 - pstdev(days_late)/14)`. `dispute_rate = min(1, disputed / max(total, 1))` over the shop's last 12 invoices with `status='disputed'` only. Formula: `round(35*on_time_pct + 20*(1-min(avg_days_late/30,1)) + 20*(1-dispute_rate) + 15*payment_consistency + 10*(recency*0.5 + volume*0.5))`; labels Reliable ≥80, Okay 50–79, Risky <50. Missing invoice due date falls back to `created_at + 7 days` | Explainable, testable track record; near-perfect shops are not punished by low mean lateness; LLM never scores |
+| D36 | Recompute hooks: transaction import commit (affected shops), Razorpay `payment.captured` webhook, `/addshop` and `/link` when the shop has credit transactions (no-op with 0 transactions). Webhook recompute is wrapped in a savepoint/try-except: failure logs `score_recompute_failed` with `business_id`, `shop_id`, `error_class` and never fails settlement or the 200 response | Score stays fresh without touching settlement guarantees |
+| D37 | Owner override `/score_override <shop> <label> <reason>` accepts labels `reliable|okay|risky` case-insensitively (invalid labels rejected with a clear reply), verifies shop belongs to the owner's business before writing, sets displayed label + reason + `overridden_at`/`overridden_by`, and preserves `credit_score` and `score_computed_at`. `/score_reset` clears override label, reason, `overridden_at`, `overridden_by` and restores the computed label. Owner handler writes `audit_log` actions `score_override` / `score_reset` with payload `{shop_id, old_label, new_label, reason, owner_telegram_id}` | Human judgment can override visibly without rewriting computed evidence; cross-tenant writes and silent changes are blocked |
+| D38 | Campaign planner uses stored score/label when transactions exist, falls back to legacy invoice-only score when no transaction data, and flags `risk_flag: "over_limit"` when `credit_limit` is set and outstanding exceeds it; draft preview includes credibility label. Exact candidate order: label rank primary `Reliable < Okay < Risky < New`; within non-New labels by `score * outstanding` descending then `outstanding` descending; within `New` (score NULL) by `outstanding` descending only, so New never outranks Reliable/Okay/Risky but is deterministically ordered by outstanding. Response includes top-level `warnings` (see warnings contract below) | Prioritisation reflects payment track record and credit risk deterministically |
+| D39 | Legacy `compute_shop_score` remains as fallback for shops with no transaction data so existing seeded/demo behaviour is preserved | Backwards compatibility with earlier pilot tests/demo |
+| D40 | Migration 0008 alters the pre-existing `transactions.source` column (nullable → `NOT NULL DEFAULT 'import'`) introduced in PR-A; PR-A parsed transactions but did not commit them, so the table was empty and the alter is a no-op on data. 0008 also adds transaction import fields/indexes, shop score columns, override metadata (`overridden_at`, `overridden_by`); downgrade 0007 → upgrade 0008 is verified | Safe schema upgrade for pre-existing deployments and clean rollback |
+
+### Campaign warnings contract (`plan_collection_campaign`)
+
+`plan_collection_campaign` returns top-level `warnings: list[str]` in addition to each
+candidate's `risk_flag`:
+
+- `"⚠️ <shop name>: outstanding ₹<amount> over credit limit ₹<limit>"` for each
+  candidate with `risk_flag: "over_limit"` (formatted INR, e.g. `₹62,000`).
+- `"⚠️ <N> shops ka track record nahi hai (New) — ranking sirf outstanding ke hisaab se"`
+  when at least one candidate has label `New`.
+
+P1 v1.1 tool descriptions are frozen and do not mention `warnings`. Instead,
+`app/core/owner_orchestrator.py` (`handle_owner_message`) scans
+`result.tool_calls[*]["result"]["warnings"]`, dedupes them, and prepends them to the
+owner's final reply after the LLM formats the shortlist. The warnings are therefore
+always shown regardless of model behaviour, including P5 fallback paths.

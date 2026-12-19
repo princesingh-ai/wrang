@@ -2,7 +2,9 @@
 
 import html
 import json
+import logging
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
@@ -22,16 +24,20 @@ from app.models import (
     PaymentClaim,
     PaymentLink,
     Shop,
+    Transaction,
 )
 from app.models.base import utcnow
 from app.models.db import session_scope
 from app.obs.logging import log_event
 from app.obs.metrics import record_webhook_event
+from app.services.credit_score import recompute_shop_score
+from app.services.ledger_import import normalize_method
 from app.services.razorpay_client import RazorpayClient
 from app.services.webhook_verify import sign_webhook_body, verify_webhook_signature
 from mcp_servers.common.ledger_calc import paid_paise_by_invoice
 from mcp_servers.common.money import to_paise, to_rupees
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -245,6 +251,11 @@ async def _process_captured(event_id: str, payment_id: str, parsed: dict, settin
         s.add(payment)
         await s.flush()
         result = await _allocate_payment(s, payment, bid)
+        try:
+            async with s.begin_nested():
+                await _record_payment_transaction(s, payment, bid, shop_id)
+        except Exception:  # noqa: BLE001
+            logger.exception("payment transaction record failed for payment %s", payment_id)
         await log_audit(
             s,
             bid,
@@ -256,6 +267,63 @@ async def _process_captured(event_id: str, payment_id: str, parsed: dict, settin
             details={"amount": to_rupees(amount_paise), "result": result},
         )
         return {"ok": True, "payment_id": payment.id, **result}
+
+
+async def _record_payment_transaction(
+    s, payment: Payment, bid: str, notes_shop_id: str | None
+) -> None:
+    await s.flush()
+    alloc = (
+        await s.execute(
+            select(Invoice.shop_id, Invoice.invoice_no)
+            .join(PaymentAllocation, PaymentAllocation.invoice_id == Invoice.id)
+            .where(PaymentAllocation.payment_id == payment.id)
+            .order_by(PaymentAllocation.created_at.asc())
+        )
+    ).first()
+    tx_shop_id = notes_shop_id or (alloc[0] if alloc else None)
+    if not tx_shop_id:
+        return
+    invoice_no = alloc[1] if alloc and alloc[0] == tx_shop_id else None
+    exists = (
+        await s.execute(
+            select(Transaction.id).where(
+                Transaction.business_id == bid,
+                Transaction.external_id == payment.razorpay_payment_id,
+            )
+        )
+    ).first()
+    if exists is None:
+        raw_method = payment.method or "razorpay"
+        method = normalize_method(raw_method) or "other"
+        s.add(
+            Transaction(
+                business_id=bid,
+                shop_id=tx_shop_id,
+                transaction_date=payment.created_at.date(),
+                amount=Decimal(payment.amount_paise) / Decimal(100),
+                mode=method,
+                method=method,
+                raw_method=raw_method,
+                direction="credit",
+                external_id=payment.razorpay_payment_id,
+                source="razorpay_webhook",
+                reference=payment.reference_id,
+                invoice_no=invoice_no,
+                created_at=utcnow(),
+            )
+        )
+        await s.flush()
+    try:
+        async with s.begin_nested():
+            await recompute_shop_score(s, tx_shop_id)
+    except Exception as exc:  # noqa: BLE001
+        log_event(
+            "score_recompute_failed",
+            business_id=bid,
+            shop_id=tx_shop_id,
+            error_class=type(exc).__name__,
+        )
 
 
 async def _allocate_payment(s, payment: Payment, bid: str) -> dict:

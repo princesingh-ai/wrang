@@ -5,8 +5,14 @@ from datetime import date
 from mcp.server.mcpserver import MCPServer
 from sqlalchemy import func, select
 
-from app.models import Payment, Shop
+from app.models import Payment, Shop, Transaction
 from app.models.db import session_scope
+from app.services.credit_score import (
+    label_for_score,
+    override_shop_score,
+    recompute_shop_score,
+    reset_shop_score,
+)
 from app.services.shop_links import build_link_url, create_link_token
 from mcp_servers.common.db import audit
 from mcp_servers.common.envelope import err, ok
@@ -31,12 +37,20 @@ async def find_shop(query: str) -> dict:
             outs = await shop_outstanding_map(s, business_id())
             matches = []
             for shop in shops[:10]:
-                score = await compute_shop_score(s, shop)
+                label = None
+                if shop.score_computed_at is not None or (shop.total_transactions or 0) > 0:
+                    if shop.score_computed_at is None:
+                        await recompute_shop_score(s, shop.id)
+                        await s.refresh(shop)
+                    label = shop.credibility_label
+                if not label:
+                    score = await compute_shop_score(s, shop)
+                    label = score["label"]
                 matches.append(
                     {
                         "shop_id": shop.id,
                         "name": shop.name,
-                        "score_label": score["label"],
+                        "score_label": label,
                         "outstanding": to_rupees(outs.get(shop.id, 0)),
                     }
                 )
@@ -107,6 +121,68 @@ async def get_outstanding(
         return err(f"get_outstanding failed: {exc}")
 
 
+async def _shop_score_payload(s, shop: Shop) -> dict | None:
+    tx_count = (
+        await s.execute(
+            select(func.count())
+            .select_from(Transaction)
+            .where(Transaction.shop_id == shop.id, Transaction.direction == "credit")
+        )
+    ).scalar_one()
+    has_legacy_override = bool(shop.score_override_label)
+    if tx_count == 0 and shop.score_computed_at is None and not has_legacy_override:
+        return None
+    if shop.score_computed_at is None and not has_legacy_override:
+        await recompute_shop_score(s, shop.id)
+        await s.refresh(shop)
+    if tx_count == 0 and shop.score_computed_at is None:
+        return None
+    recent = list(
+        (
+            await s.execute(
+                select(Transaction)
+                .where(Transaction.shop_id == shop.id, Transaction.direction == "credit")
+                .order_by(Transaction.transaction_date.desc(), Transaction.created_at.desc())
+                .limit(5)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    components = dict(shop.shop_score_components_json or {})
+    label = shop.credibility_label or label_for_score(shop.credit_score)
+    last_transactions = [
+        {
+            "date": tx.transaction_date.isoformat() if tx.transaction_date else None,
+            "amount": float(tx.amount or 0),
+            "method": tx.method or tx.mode,
+            "invoice_no": tx.invoice_no,
+            "reference": tx.reference or tx.external_id,
+            "source": tx.source,
+        }
+        for tx in recent
+    ]
+    return {
+        "score": shop.credit_score,
+        "label": label,
+        "computed_label": components.get("computed_label"),
+        "overridden": bool(shop.score_override_label),
+        "override_reason": shop.score_override_reason,
+        "transaction_count": tx_count,
+        "on_time_pct": shop.on_time_pct,
+        "avg_days_late": shop.avg_days_late,
+        "dispute_rate": components.get("dispute_rate"),
+        "payment_consistency": components.get("payment_consistency"),
+        "recency": components.get("recency"),
+        "volume": components.get("volume"),
+        "components": components,
+        "last_transactions": last_transactions,
+        "score_computed_at": shop.score_computed_at.isoformat()
+        if shop.score_computed_at
+        else None,
+    }
+
+
 @mcp.tool()
 async def get_shop_score(shop_id: str) -> dict:
     """Deterministic trust score and components for one shop."""
@@ -119,13 +195,92 @@ async def get_shop_score(shop_id: str) -> dict:
             ).scalar_one_or_none()
             if shop is None:
                 return err("shop not found")
-            score = await compute_shop_score(s, shop)
+            stored = await _shop_score_payload(s, shop)
+            if stored is not None:
+                score_payload = stored
+            else:
+                score_payload = await compute_shop_score(s, shop)
+                score_payload["overridden"] = bool(shop.score_override_label)
+                score_payload["override_reason"] = shop.score_override_reason
+                if shop.score_override_label:
+                    score_payload["label"] = shop.score_override_label
+                score_payload["last_transactions"] = []
+                score_payload["transaction_count"] = 0
             await audit(
-                s, "tool.get_shop_score", entity_id=shop_id, details={"score": score["score"]}
+                s,
+                "tool.get_shop_score",
+                entity_id=shop_id,
+                details={"score": score_payload["score"]},
             )
-            return ok(**score)
+            return ok(**score_payload)
     except Exception as exc:  # noqa: BLE001
         return err(f"get_shop_score failed: {exc}")
+
+
+@mcp.tool()
+async def score_override(
+    shop_id: str, label: str, reason: str, overridden_by: str | None = None
+) -> dict:
+    """Owner override: set label + reason without changing score_computed_at."""
+    try:
+        async with session_scope() as s:
+            shop = (
+                await s.execute(
+                    select(Shop).where(Shop.id == shop_id, Shop.business_id == business_id())
+                )
+            ).scalar_one_or_none()
+            if shop is None:
+                return err("shop not found")
+            try:
+                await override_shop_score(
+                    s, shop_id, label, reason, overridden_by=overridden_by
+                )
+            except ValueError as exc:
+                return err(str(exc))
+            await s.refresh(shop)
+            await audit(
+                s,
+                "tool.score_override",
+                entity_type="shop",
+                entity_id=shop_id,
+                details={"label": shop.score_override_label, "reason": reason},
+            )
+            return ok(
+                shop_id=shop_id,
+                label=shop.score_override_label,
+                reason=shop.score_override_reason,
+                score=shop.credit_score,
+                overridden=True,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return err(f"score_override failed: {exc}")
+
+
+@mcp.tool()
+async def score_reset(shop_id: str) -> dict:
+    """Clear owner score override and restore computed label."""
+    try:
+        async with session_scope() as s:
+            shop = (
+                await s.execute(
+                    select(Shop).where(Shop.id == shop_id, Shop.business_id == business_id())
+                )
+            ).scalar_one_or_none()
+            if shop is None:
+                return err("shop not found")
+            await reset_shop_score(s, shop_id)
+            await s.refresh(shop)
+            await audit(
+                s, "tool.score_reset", entity_type="shop", entity_id=shop_id, details={}
+            )
+            return ok(
+                shop_id=shop_id,
+                label=shop.credibility_label,
+                score=shop.credit_score,
+                overridden=False,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return err(f"score_reset failed: {exc}")
 
 
 @mcp.tool()

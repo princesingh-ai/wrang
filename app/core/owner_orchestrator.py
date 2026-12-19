@@ -12,10 +12,11 @@ from app.core.approval_gate import pending_campaigns, record_approval
 from app.core.audit import log_audit
 from app.core.router import owner_for_telegram
 from app.llm.orchestrator_loop import run_owner_loop
-from app.models import Business, Campaign, Interaction
+from app.models import Business, Campaign, Interaction, Transaction
 from app.models.db import session_scope
 from app.obs.logging import log_event
 from app.obs.sentry import set_scope_tags
+from app.services.credit_score import recompute_shop_score
 from app.services.shop_links import normalize_command, resolve_shop
 
 APPROVE_WORDS = {"approve", "approved", "haan", "ha", "yes", "ok", "ok approve"}
@@ -157,6 +158,18 @@ async def handle_owner_message(
         )
     if inbound.action is None and command == "/template":
         return await owner_tools.handle_template(mcp=mcp, chat_id=chat_id)
+    if inbound.action is None and command == "/score":
+        return await owner_tools.handle_score(
+            mcp=mcp, bid=bid, chat_id=chat_id, query=command_arg
+        )
+    if inbound.action is None and command == "/score_override":
+        return await owner_tools.handle_score_override(
+            mcp=mcp, bid=bid, chat_id=chat_id, sender_id=sender_id, arg=command_arg
+        )
+    if inbound.action is None and command == "/score_reset":
+        return await owner_tools.handle_score_reset(
+            mcp=mcp, bid=bid, chat_id=chat_id, sender_id=sender_id, query=command_arg
+        )
     if inbound.action is None and command == "/import":
         return await owner_tools.handle_import_list(
             mcp=mcp, bid=bid, chat_id=chat_id, sender_id=sender_id, arg=command_arg
@@ -207,6 +220,17 @@ async def handle_owner_message(
         history=history,
     )
     reply = result.message or "Abhi koi jawab nahi bana. Kripya dobara try karein."
+    warnings: list[str] = []
+    for tool_call in result.tool_calls:
+        tool_result = tool_call.get("result") if isinstance(tool_call, dict) else None
+        if not isinstance(tool_result, dict):
+            continue
+        for warning in tool_result.get("warnings") or []:
+            line = str(warning).strip()
+            if line and line not in warnings:
+                warnings.append(line)
+    if warnings:
+        reply = "\n".join(warnings) + "\n\n" + reply
 
     actions: list[dict] = []
     async with session_scope() as s:
@@ -397,6 +421,16 @@ async def _handle_link_command(
         return {"ok": False, "reply": reply}
     async with session_scope() as s:
         shop = await resolve_shop(s, bid, query)
+        if shop is not None:
+            has_tx = (
+                await s.execute(
+                    select(Transaction.id)
+                    .where(Transaction.shop_id == shop.id, Transaction.direction == "credit")
+                    .limit(1)
+                )
+            ).first() is not None
+            if has_tx:
+                await recompute_shop_score(s, shop.id)
         await log_audit(
             s,
             bid,

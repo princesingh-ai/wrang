@@ -323,7 +323,7 @@ IMPORT_DIR=./data/imports                  # gitignored; files auto-deleted afte
 Run migrations and (optionally) seed an empty business + owner for clean import testing:
 
 ```bash
-uv run alembic upgrade head                 # applies 0007
+uv run alembic upgrade head                 # applies 0008
 uv run python -m scripts.seed --empty       # business + owner, zero shops/invoices
 # or keep the 15-shop demo: uv run python -m scripts.seed
 ```
@@ -339,8 +339,9 @@ The customer bot still needs its webhook set (see Telegram webhook setup above).
    `curl -o sample_ledger.xlsx https://<tunnel>/dev/sample_ledger.xlsx`).
 2. Upload an `.xlsx`, `.xls` (convert to `.xlsx` first) or `.csv` to the owner bot.
    The bot replies "File mila. Parse kar raha hoon..." then shows a preview card:
-   valid rows, errors, existing shops, total outstanding, new shops, and buttons
-   **[Confirm Import]**, **[Download errors CSV]**, **[Cancel]**.
+   valid rows, errors, existing shops, total outstanding, new shops, warnings (e.g.
+   transactions missing a transaction ID), and buttons **[Confirm Import]**,
+   **[Download errors CSV]**, **[Cancel]**.
 3. If columns are ambiguous, reply `1` (Master/shops), `2` (Invoices), `3` (Payment
    history) or `4` (Full export).
 4. Tap **Confirm Import**. Valid rows commit; invalid rows are skipped and stay listed
@@ -349,6 +350,47 @@ The customer bot still needs its webhook set (see Telegram webhook setup above).
    `https://t.me/<CUSTOMER_BOT_USERNAME>?start=link_<token>` plus "Shop ko ye link bhejo".
    The shop opens it in the customer bot; the shop is linked and the owner gets
    "Sharma Traders linked ✅".
+6. Payment history (transactions): upload a Receipt/Payment/Paid/Received style export
+   (or choose `3` for Payment history / `4` for Full export). Transaction preview shows
+   `transactions: N valid, M issues, K shops affected`; on commit the reply includes
+   `Scores updated for N shops: ...`. Duplicate rows are skipped on re-import. Preview
+   warns when rows lack a transaction ID (`external_id` and `reference`).
+
+### Credit score + owner commands
+
+Credit score is deterministic (never LLM). `<5` credit transactions → score `NULL`,
+label `New`. 5+ transactions use the last 12 credit transactions and the last 12 paid
+invoices matched to a transaction (same shop, case-insensitive `invoice_no`):
+`on_time_pct` / `avg_days_late` exclude unmatched/open/disputed invoices;
+`payment_consistency = max(0, 1 - pstdev(days_late) / 14)`;
+`dispute_rate = min(1, disputed / max(total, 1))` over the last 12 shop invoices.
+Score 0–100 with label `Reliable` (≥80), `Okay` (50–79) or `Risky` (<50). Scores
+recompute on transaction import commit, on Razorpay `payment.captured` webhooks (score
+failure logs `score_recompute_failed` and never fails the webhook), and on `/addshop` or
+`/link` if the shop already has transactions.
+
+- `/score <shop>` — score card: label, score/100, weighted components, last 5
+  transactions.
+- `/score_override <shop> <label> <reason>` — owner override sets displayed label +
+  reason + `overridden_at`/`overridden_by`; `credit_score` and `score_computed_at` do not
+  change. Allowed labels (case-insensitive): `reliable`, `okay`, `risky`; invalid labels
+  and shops from another business are rejected. Audited as `score_override`.
+- `/score_reset <shop>` — clears override label/reason/`overridden_at`/`overridden_by`
+  and restores the computed label. Audited as `score_reset`.
+- Campaign plans rank label first (`Reliable`, `Okay`, `Risky`, then `New`), within
+  non-New labels by `score * outstanding` descending then outstanding descending, and
+  within `New` by outstanding descending. Candidates with outstanding above
+  `credit_limit` get `risk_flag: "over_limit"`. Top-level `warnings` (over-limit shops +
+  New-shop track-record note) are prepended to the owner reply outside the LLM. Draft
+  preview includes each shop's credibility label.
+
+Verify migration/rollback locally (does not touch data mutations beyond schema):
+
+```bash
+uv run alembic upgrade head
+uv run alembic downgrade 0007
+uv run alembic upgrade head
+```
 
 Quick add one shop: `/addshop Naya shop: Sharma Traders, 9876543210, sharma@x.com`
 (or just send `Naya shop: Sharma Traders, 9876543210, sharma@x.com`).

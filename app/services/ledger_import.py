@@ -19,8 +19,9 @@ from openpyxl import load_workbook
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Import, ImportRow, Invoice, Shop
+from app.models import Import, ImportRow, Invoice, Shop, Transaction
 from app.models.base import utcnow
+from app.services.credit_score import recompute_shop_score
 
 IMPORT_TYPES = ("master", "invoices", "transactions", "orders", "full")
 
@@ -49,7 +50,7 @@ _add("shop_name", "shop", "shop name", "party", "party name", "name", "firm", "f
      "customer", "customer name", "buyer", "buyer name", "account", "account name",
      "ledger", "ledger name", "dealer", "dealer name", "client", "client name")
 _add("external_id", "party id", "party code", "ledger id", "ledger code", "customer id",
-     "shop id", "account id", "external id", "code", "id")
+     "shop id", "account id", "external id", "external_id", "code", "id")
 _add("phone", "phone", "phone no", "phone number", "mobile", "mobile no", "mobile number",
      "contact", "contact no", "contact number", "ph", "ph no", "cell", "cell no",
      "telephone", "tel")
@@ -61,20 +62,24 @@ _add("outstanding", "outstanding", "outstanding amount", "balance", "closing bal
      "balance due", "pending", "pending amount", "amount due")
 _add("invoice_no", "invoice no", "invoice number", "invoice", "invoice #", "bill no",
      "bill number", "bill", "bill #", "inv no", "inv number", "voucher no",
-     "voucher number", "voucher")
+     "voucher number", "voucher", "against invoice", "against bill")
 _add("amount", "amount", "amt", "invoice amount", "bill amount", "total", "total amount",
-     "bill value", "net amount", "payable", "invoice total", "value")
+     "bill value", "net amount", "payable", "invoice total", "value", "receipt", "paid",
+     "received", "payment", "receipt amount", "paid amount", "received amount",
+     "payment amount", "payment received", "collection")
 _add("due_date", "due date", "payment due date", "due on", "expiry date", "due")
 _add("invoice_date", "invoice date", "bill date", "invoice dt", "bill dt")
 _add("transaction_date", "transaction date", "txn date", "payment date", "receipt date",
-     "value date")
+     "value date", "paid date", "received date", "payment dt", "receipt dt")
 _add("order_date", "order date", "po date")
 _add("order_no", "order no", "order number", "order id", "po no", "po number",
      "purchase order no", "order")
 _add("mode", "mode", "payment mode", "pay mode", "method", "payment method",
      "txn mode", "payment type", "pay type", "type")
 _add("reference", "reference", "ref", "ref no", "reference no", "utr", "utr no",
-     "transaction id", "txn id", "cheque no", "check no", "payment ref", "receipt no")
+     "cheque no", "check no", "payment ref", "receipt no", "payment no",
+     "payment number", "receipt number")
+_add("external_id", "txn id", "transaction id", "payment id")
 _add("status", "status", "order status", "invoice status", "state")
 _add("items", "items", "item", "products", "product", "particulars", "item details",
      "item description")
@@ -86,7 +91,7 @@ _add("date", "date", "dt")
 TYPE_HEADER_FIELDS: dict[str, tuple[str, ...]] = {
     "master": ("shop_name",),
     "invoices": ("shop_name", "invoice_no", "amount"),
-    "transactions": ("shop_name", "amount"),
+    "transactions": ("amount",),
     "orders": ("shop_name", "amount"),
 }
 TYPE_REQUIRED_HINTS: dict[str, str] = {
@@ -223,10 +228,40 @@ def _mapped(row: RawRow, mapping: dict[str, str]) -> dict[str, Any]:
     return {field_name: row.raw.get(header) for header, field_name in mapping.items()}
 
 
+TXN_HEADER_SIGNALS = {
+    "receipt",
+    "receiptno",
+    "receiptnumber",
+    "payment",
+    "paymentno",
+    "paymentnumber",
+    "paid",
+    "received",
+    "voucher",
+    "voucherno",
+    "voucherem",
+    "againstinvoice",
+    "againstbill",
+    "txnid",
+    "transactionid",
+    "paymentid",
+}
+
+
 def detect_type_from_headers(headers: list[str]) -> tuple[str, float]:
     fields = {ALIASES.get(_norm(h), "") for h in headers}
     if not fields - {""}:
         return "master", 0.0
+    raw = _norm_headers(headers)
+    txn_signal = bool(
+        fields & {"transaction_date", "mode", "reference"}
+        or raw & TXN_HEADER_SIGNALS
+    )
+    if txn_signal and "amount" in fields:
+        if fields & {"invoice_no"} and raw & {"invoicedate", "billdate", "duedate"}:
+            # Mixed invoice+payment rows are split internally by the transactions import.
+            return "transactions", 0.9 if fields & {"shop_name", "external_id"} else 0.75
+        return "transactions", 0.9 if fields & {"shop_name", "external_id"} else 0.75
     if "invoice_no" in fields and "amount" in fields:
         conf = 0.98 if "shop_name" in fields else 0.75
         if fields & {"due_date", "invoice_date"}:
@@ -235,11 +270,6 @@ def detect_type_from_headers(headers: list[str]) -> tuple[str, float]:
     if "order_no" in fields or "order_date" in fields:
         if "amount" in fields:
             return "orders", 0.9 if "shop_name" in fields else 0.7
-    if "transaction_date" in fields and "amount" in fields:
-        return "transactions", 0.9 if "shop_name" in fields else 0.75
-    if "mode" in fields or "reference" in fields:
-        if "amount" in fields and ("date" in _norm_headers(headers)):
-            return "transactions", 0.75
     contact = {"phone", "whatsapp_number", "email", "credit_limit", "external_id", "outstanding"}
     if "shop_name" in fields and fields & contact:
         return "master", 0.85
@@ -275,6 +305,37 @@ def detect_type_text(file_preview: str) -> tuple[str, float]:
     return detect_type_from_headers(headers)
 
 
+def _is_split_invoice_tx(sheet: Sheet, mapping: dict[str, str]) -> bool:
+    values = set(mapping.values())
+    if not {"invoice_no", "amount"} <= values:
+        return False
+    raw = _norm_headers(sheet.headers)
+    has_invoice_date = bool(values & {"invoice_date", "due_date"})
+    has_payment_cols = bool(
+        values & {"mode", "reference", "transaction_date"}
+        or raw & {"receipt", "payment", "paid", "received"}
+    )
+    return has_invoice_date and has_payment_cols
+
+
+def _tx_entries(
+    entity_type: str, sheet: Sheet, row: RawRow, mapping: dict[str, str]
+) -> list[tuple[str, RawRow, dict[str, str]]]:
+    if entity_type != "transactions" or not _is_split_invoice_tx(sheet, mapping):
+        return [(entity_type, row, mapping)]
+    inv_mapping = dict(mapping)
+    if "due_date" not in inv_mapping.values() and "invoice_date" not in inv_mapping.values():
+        for header, field_name in mapping.items():
+            if field_name == "transaction_date":
+                inv_mapping[header] = "due_date"
+                break
+    # Drop transaction-only fields from invoice mapping so invoice parsing stays clean.
+    inv_mapping = {
+        h: f for h, f in inv_mapping.items() if f not in ("mode", "reference", "direction")
+    }
+    return [("invoices", row, inv_mapping), ("transactions", row, mapping)]
+
+
 def _select_rows(
     sheets: list[Sheet], import_type: str
 ) -> list[tuple[str, RawRow, dict[str, str]]]:
@@ -292,7 +353,7 @@ def _select_rows(
                 continue
             matched = True
             for row in sheet.rows:
-                out.append((stype, row, mapping))
+                out.extend(_tx_entries(stype, sheet, row, mapping))
         if not matched:
             raise ImportFileError(
                 "Workbook me Master/Invoices wali sheet nahi mili. Column headers check karein."
@@ -303,7 +364,7 @@ def _select_rows(
         required = TYPE_HEADER_FIELDS[import_type]
         if all(f in mapping.values() for f in required):
             for row in sheet.rows:
-                out.append((import_type, row, mapping))
+                out.extend(_tx_entries(import_type, sheet, row, mapping))
             return out
     # Also accept a sheet with generic "Date" header for date-based types.
     expected = TYPE_REQUIRED_HINTS[import_type]
@@ -408,6 +469,31 @@ def _clean_text(value: Any) -> str | None:
     return text or None
 
 
+def normalize_method(value: Any) -> str | None:
+    """Normalize ledger payment method to upi|cash|cheque|bank|wallet|other."""
+    text = _clean_text(value)
+    if not text:
+        return None
+    low = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    if "cheque" in low or "check" in low or "chq" in low or low == "dd":
+        return "cheque"
+    if "cash" in low:
+        return "cash"
+    if "wallet" in low:
+        return "wallet"
+    if any(
+        k in low
+        for k in ("upi", "gpay", "google pay", "phonepe", "phone pe", "bhim", "paytm")
+    ):
+        return "upi"
+    if any(
+        k in low
+        for k in ("bank", "neft", "rtgs", "imps", "transfer", "netbanking", "net banking")
+    ):
+        return "bank"
+    return "other"
+
+
 def _shop_identity(parsed: dict[str, Any]) -> tuple[str, str]:
     ext = parsed.get("external_id")
     if ext:
@@ -416,7 +502,29 @@ def _shop_identity(parsed: dict[str, Any]) -> tuple[str, str]:
 
 
 def _invoice_key(invoice_no: Any) -> str:
+    if invoice_no is None:
+        return ""
     return str(invoice_no).strip().lower()
+
+
+def _tx_key(
+    shop_ref: Any,
+    transaction_date: Any,
+    amount_paise: Any,
+    invoice_no: Any,
+) -> tuple[Any, str, int, str]:
+    return (
+        shop_ref,
+        str(transaction_date or ""),
+        int(amount_paise or 0),
+        _invoice_key(invoice_no),
+    )
+
+
+def _amount_to_paise(value: Any) -> int:
+    if value is None:
+        return 0
+    return int((Decimal(str(value)) * 100).to_integral_value())
 
 
 def parse_row(entity_type: str, row: RawRow, mapping: dict[str, str]) -> tuple[dict, list[str]]:
@@ -424,11 +532,12 @@ def parse_row(entity_type: str, row: RawRow, mapping: dict[str, str]) -> tuple[d
     parsed: dict[str, Any] = {}
     errors: list[str] = []
     name = _clean_text(values.get("shop_name"))
-    if not name:
+    ext = _clean_text(values.get("external_id"))
+    if not name and not (entity_type == "transactions" and ext):
         errors.append("shop name missing")
     else:
-        parsed["shop_name"] = name
-    ext = _clean_text(values.get("external_id"))
+        if name:
+            parsed["shop_name"] = name
     if ext:
         parsed["external_id"] = ext
     for field_name in ("phone", "whatsapp_number"):
@@ -493,10 +602,15 @@ def parse_row(entity_type: str, row: RawRow, mapping: dict[str, str]) -> tuple[d
                 parsed["amount_paise"] = parse_amount(values.get("amount"))
             except ValueError as exc:
                 errors.append(str(exc))
-        for key in ("mode", "reference", "invoice_no", "notes", "source"):
+        for key in ("invoice_no", "reference", "notes", "source"):
             val = _clean_text(values.get(key))
             if val:
                 parsed[key] = val
+        mode = _clean_text(values.get("mode"))
+        if mode:
+            parsed["mode"] = mode
+            parsed["raw_method"] = mode
+            parsed["method"] = normalize_method(mode)
     elif entity_type == "orders":
         order_date = parse_date(values.get("order_date") or values.get("due_date"))
         if order_date is None:
@@ -580,6 +694,22 @@ async def preview_import(
         )
     ).all()
     existing_invoices = {(sid, _invoice_key(no)) for sid, no in invoice_rows}
+    existing_tx = (
+        await session.execute(
+            select(Transaction).where(Transaction.business_id == business_id)
+        )
+    ).scalars().all()
+    existing_tx_ext = {str(tx.external_id) for tx in existing_tx if tx.external_id}
+    existing_tx_keys = {
+        _tx_key(
+            tx.shop_id,
+            tx.transaction_date.isoformat() if tx.transaction_date else "",
+            _amount_to_paise(tx.amount),
+            tx.invoice_no,
+        )
+        for tx in existing_tx
+        if tx.direction == "credit"
+    }
 
     valid_rows: list[dict] = []
     errors: list[dict] = []
@@ -588,15 +718,25 @@ async def preview_import(
     seen_shop_keys: set[tuple[str, str]] = set()
     existing_shop_keys: set[tuple[str, str]] = set()
     new_shop_keys: set[tuple[str, str]] = set()
+    declared_shop_keys: set[tuple[str, str]] = set()
     seen_by_ext: dict[tuple[str, str], tuple[str, str]] = {}
     seen_by_name: dict[tuple[str, str], tuple[str, str]] = {}
     invoices_existing = 0
     outstanding_paise = 0
+    tx_total = 0
+    tx_new = 0
+    tx_existing = 0
+    tx_shops: set[Any] = set()
+    seen_tx_ext: set[str] = set()
+    seen_tx_keys: set[tuple[Any, str, int, str]] = set()
+    tx_missing_id = 0
 
     for entity_type, row, mapping in entries:
         parsed, row_errors = parse_row(entity_type, row, mapping)
         shop_key: tuple[str, str] | None = None
-        if "shop_name" in parsed or ("external_id" in parsed and entity_type == "invoices"):
+        if "shop_name" in parsed or (
+            "external_id" in parsed and entity_type in ("invoices", "transactions")
+        ):
             shop_key = _shop_identity(parsed)
         if entity_type == "invoices" and "invoice_no" in parsed and shop_key is not None:
             key = (shop_key, _invoice_key(parsed["invoice_no"]))
@@ -606,6 +746,12 @@ async def preview_import(
                 seen_invoices[key] = row.row_index
         if not row_errors:
             parsed["_entity_type"] = entity_type
+            if (
+                entity_type == "transactions"
+                and not parsed.get("external_id")
+                and not parsed.get("reference")
+            ):
+                tx_missing_id += 1
             existing_shop = None
             canonical = shop_key
             if shop_key is not None:
@@ -615,7 +761,9 @@ async def preview_import(
                 name_key = ("name", str(name).strip().lower()) if name else None
                 if ext_key and ext_key in by_ext:
                     existing_shop = by_ext[ext_key]
-                elif ext_key is None and name_key and name_key in by_name:
+                elif name_key and name_key in by_name and (
+                    ext_key is None or entity_type == "transactions"
+                ):
                     existing_shop = by_name[name_key]
                 if existing_shop is not None:
                     canonical = ("id", existing_shop.id)
@@ -626,13 +774,18 @@ async def preview_import(
                         canonical = seen_by_name.get(name_key)
                     if canonical is None:
                         canonical = ext_key or name_key or shop_key
-                    new_shop_keys.add(canonical)
+                    if entity_type == "transactions" and canonical not in declared_shop_keys:
+                        new_shop_keys.discard(canonical)
+                    elif entity_type != "transactions":
+                        new_shop_keys.add(canonical)
                 if ext_key:
                     seen_by_ext[ext_key] = canonical
                 if name_key:
                     seen_by_name[name_key] = canonical
                 seen_shop_keys.add(canonical)
                 parsed["_shop_key"] = list(canonical)
+                if entity_type in ("master", "invoices"):
+                    declared_shop_keys.add(canonical)
             if entity_type == "invoices":
                 shop_ref = existing_shop.id if existing_shop is not None else canonical
                 if (shop_ref, _invoice_key(parsed["invoice_no"])) in existing_invoices:
@@ -643,6 +796,43 @@ async def preview_import(
             elif entity_type == "master":
                 if "outstanding_paise" in parsed:
                     outstanding_paise += int(parsed["outstanding_paise"])
+            elif entity_type == "transactions":
+                allowed_shop = (
+                    existing_shop is not None
+                    or (canonical is not None and canonical in declared_shop_keys)
+                )
+                if not allowed_shop:
+                    row_errors.append(
+                        "shop not found — pehle master file import karein"
+                    )
+                else:
+                    shop_ref = existing_shop.id if existing_shop is not None else canonical
+                    tx_total += 1
+                    tx_shops.add(shop_ref)
+                    ext_val = parsed.get("external_id")
+                    duplicate = False
+                    if ext_val:
+                        ext_text = str(ext_val)
+                        if ext_text in existing_tx_ext or ext_text in seen_tx_ext:
+                            duplicate = True
+                        else:
+                            seen_tx_ext.add(ext_text)
+                    else:
+                        tx_key = _tx_key(
+                            shop_ref,
+                            parsed.get("transaction_date"),
+                            parsed.get("amount_paise"),
+                            parsed.get("invoice_no"),
+                        )
+                        if tx_key in existing_tx_keys or tx_key in seen_tx_keys:
+                            duplicate = True
+                        else:
+                            seen_tx_keys.add(tx_key)
+                    if duplicate:
+                        tx_existing += 1
+                        parsed["_existing_transaction"] = True
+                    else:
+                        tx_new += 1
         valid_rows.append(
             {
                 "row": row,
@@ -659,19 +849,39 @@ async def preview_import(
 
     valid_count = sum(1 for item in valid_rows if item["status"] == "valid")
     error_count = len(errors)
+    tx_stats = {
+        "total": tx_total,
+        "new": tx_new,
+        "existing": tx_existing,
+        "shops_affected": len(tx_shops),
+    }
+    warnings: list[str] = []
+    if tx_missing_id:
+        warnings.append(
+            f"⚠️ {tx_missing_id} transactions have no transaction ID — re-import "
+            "dedupe will use date+amount+invoice. Duplicate-looking rows will be "
+            "skipped on re-import."
+        )
     summary = {
         "valid_count": valid_count,
         "error_count": error_count,
         "errors": errors[:100],
+        "warnings": warnings,
         "duplicates": {
             "shops_existing": len(existing_shop_keys),
             "invoices_existing": invoices_existing,
+            "transactions_existing": tx_existing,
         },
         "totals": {
             "outstanding": outstanding_paise / 100,
             "new_shops": len(new_shop_keys),
             "shops": len(seen_shop_keys),
+            "transactions_total": tx_total,
+            "transactions_new": tx_new,
+            "transactions_existing": tx_existing,
+            "shops_affected": len(tx_shops),
         },
+        "transactions": tx_stats,
     }
 
     if existing_import is None:
@@ -717,12 +927,15 @@ async def preview_import(
     await session.flush()
     return {
         "import_id": imp.id,
+        "type": import_type,
         "valid_count": valid_count,
         "error_count": error_count,
         "sample_rows": sample_rows,
         "errors": errors[:100],
         "duplicates": summary["duplicates"],
         "totals": summary["totals"],
+        "transactions": tx_stats,
+        "warnings": warnings,
     }
 
 
@@ -764,9 +977,10 @@ async def commit_import(session: AsyncSession, business_id: str, import_id: str)
         raise ImportFlowError("import not found")
     if imp.status != "previewed":
         raise ImportFlowError(f"import status {imp.status} hai; sirf previewed commit ho sakta hai")
-    if imp.type in ("transactions", "orders"):
+    if imp.type == "orders":
         raise ImportFlowError(
-            f"{imp.type} import is release me nahi hai; sirf master aur invoices commit hote hain"
+            "orders import is release me nahi hai; "
+            "master, invoices aur transactions commit hote hain"
         )
     rows = list(
         (
@@ -793,16 +1007,43 @@ async def commit_import(session: AsyncSession, business_id: str, import_id: str)
             )
         ).all()
     }
+    existing_tx_rows = (
+        await session.execute(
+            select(Transaction).where(Transaction.business_id == business_id)
+        )
+    ).scalars().all()
+    existing_tx_ext = {
+        str(tx.external_id) for tx in existing_tx_rows if tx.external_id
+    }
+    existing_tx_keys = {
+        _tx_key(
+            tx.shop_id,
+            tx.transaction_date.isoformat() if tx.transaction_date else "",
+            _amount_to_paise(tx.amount),
+            tx.invoice_no,
+        )
+        for tx in existing_tx_rows
+        if tx.direction == "credit"
+    }
     file_shops: dict[tuple[str, str], Shop] = {}
     imported_shops = 0
     imported_invoices = 0
+    imported_transactions = 0
     updated_shop_ids: set[str] = set()
+    transaction_shop_ids: set[str] = set()
     skipped_rows = 0
     errors: list[dict] = []
 
     def find_shop(parsed: dict) -> Shop | None:
-        key = _shop_identity(parsed)
-        return by_ext.get(key) or by_name.get(key)
+        ext = parsed.get("external_id")
+        if ext:
+            shop = by_ext.get(("ext", str(ext)))
+            if shop is not None:
+                return shop
+        name = parsed.get("shop_name")
+        if name:
+            return by_name.get(("name", str(name).strip().lower()))
+        return None
 
     for row in rows:
         if row.status != "valid" or not row.parsed_json:
@@ -811,13 +1052,17 @@ async def commit_import(session: AsyncSession, business_id: str, import_id: str)
             continue
         parsed = dict(row.parsed_json)
         entity_type = parsed.get("_entity_type", imp.type)
-        if entity_type not in ("master", "invoices"):
+        if entity_type not in ("master", "invoices", "transactions"):
             skipped_rows += 1
             row.status = "skipped"
             continue
         key = _shop_identity(parsed)
         file_key = tuple(parsed.get("_shop_key") or key)
         shop = file_shops.get(file_key) or find_shop(parsed)
+        if shop is None and entity_type == "transactions":
+            skipped_rows += 1
+            row.status = "skipped"
+            continue
         if shop is None:
             shop = Shop(
                 business_id=business_id,
@@ -837,7 +1082,7 @@ async def commit_import(session: AsyncSession, business_id: str, import_id: str)
             by_ext[key] = shop
             by_name.setdefault(("name", shop.name.strip().lower()), shop)
             imported_shops += 1
-        else:
+        elif entity_type != "transactions":
             changed = False
             for field_name in (
                 "phone", "whatsapp_number", "email", "credit_limit", "external_id"
@@ -858,7 +1103,63 @@ async def commit_import(session: AsyncSession, business_id: str, import_id: str)
             row.entity_id = shop.id
             row.status = "committed"
             continue
+        if entity_type == "transactions":
+            if parsed.get("_existing_transaction"):
+                skipped_rows += 1
+                row.status = "skipped"
+                continue
+            ext_val = parsed.get("external_id")
+            tx_key_no = None
+            duplicate = False
+            if ext_val:
+                if str(ext_val) in existing_tx_ext:
+                    duplicate = True
+            else:
+                tx_key_no = _tx_key(
+                    shop.id,
+                    parsed.get("transaction_date"),
+                    parsed.get("amount_paise"),
+                    parsed.get("invoice_no"),
+                )
+                duplicate = tx_key_no in existing_tx_keys
+            if duplicate:
+                skipped_rows += 1
+                row.status = "skipped"
+                continue
+            amount_paise = int(parsed["amount_paise"])
+            tx = Transaction(
+                business_id=business_id,
+                shop_id=shop.id,
+                transaction_date=date.fromisoformat(parsed["transaction_date"]),
+                amount=(Decimal(amount_paise) / Decimal(100)),
+                mode=parsed.get("method") or parsed.get("mode"),
+                method=parsed.get("method"),
+                raw_method=parsed.get("raw_method") or parsed.get("mode"),
+                direction="credit",
+                external_id=str(ext_val) if ext_val else None,
+                source="import",
+                reference=parsed.get("reference"),
+                invoice_no=parsed.get("invoice_no"),
+                notes=parsed.get("notes"),
+                created_at=utcnow(),
+            )
+            session.add(tx)
+            await session.flush()
+            if ext_val:
+                existing_tx_ext.add(str(ext_val))
+            if tx_key_no is not None:
+                existing_tx_keys.add(tx_key_no)
+            transaction_shop_ids.add(shop.id)
+            imported_transactions += 1
+            row.entity_type = "transaction"
+            row.entity_id = tx.id
+            row.status = "committed"
+            continue
         invoice_no = str(parsed["invoice_no"]).strip()
+        if parsed.get("_existing_invoice"):
+            skipped_rows += 1
+            row.status = "skipped"
+            continue
         pair = (shop.id, _invoice_key(invoice_no))
         if pair in existing_invoices:
             skipped_rows += 1
@@ -880,12 +1181,30 @@ async def commit_import(session: AsyncSession, business_id: str, import_id: str)
         row.entity_id = inv.id
         row.status = "committed"
 
+    score_counts = {"Reliable": 0, "Okay": 0, "Risky": 0, "New": 0}
+    for shop_id in sorted(transaction_shop_ids):
+        score = await recompute_shop_score(session, shop_id)
+        label = str(score.get("label") or "New")
+        score_counts[label if label in score_counts else "New"] += 1
+    scores_updated = sum(score_counts.values())
+    scores_summary = None
+    if scores_updated:
+        parts = [
+            f"{score_counts[name]} {name}"
+            for name in ("Reliable", "Okay", "Risky")
+        ]
+        if score_counts["New"]:
+            parts.append(f"{score_counts['New']} New")
+        scores_summary = f"Scores updated for {scores_updated} shops: " + ", ".join(parts)
     result = {
         "imported_shops": imported_shops,
         "imported_invoices": imported_invoices,
+        "imported_transactions": imported_transactions,
         "updated_shops": len(updated_shop_ids),
         "skipped_rows": skipped_rows,
         "errors": errors,
+        "scores_updated": scores_updated,
+        "scores_summary": scores_summary,
     }
     imp.status = "committed"
     imp.committed_at = utcnow()

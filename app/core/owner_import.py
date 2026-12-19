@@ -98,19 +98,42 @@ def render_preview_card(filename: str, preview: dict) -> str:
         issue_line = "✅ 0 issues"
     dup = preview.get("duplicates") or {}
     totals = preview.get("totals") or {}
+    tx = preview.get("transactions") or {}
     lines = [
         f"Import preview — {filename}",
         f"✅ {preview.get('valid_count', 0)} valid rows",
         issue_line,
-        f"🔁 {dup.get('shops_existing', 0)} shops exist → will update contacts",
-        (
-            f"💰 Total outstanding {format_inr(float(totals.get('outstanding', 0)))} "
-            f"across {totals.get('shops', 0)} shops"
-        ),
-        f"📋 New shops: {totals.get('new_shops', 0)}",
     ]
+    lines.extend(str(w) for w in (preview.get("warnings") or []) if str(w).strip())
+    tx_total = int(tx.get("total", totals.get("transactions_total", 0)) or 0)
+    if tx_total:
+        tx_new = int(tx.get("new", totals.get("transactions_new", 0)) or 0)
+        tx_existing = int(tx.get("existing", totals.get("transactions_existing", 0)) or 0)
+        shops_affected = int(tx.get("shops_affected", totals.get("shops_affected", 0)) or 0)
+        if tx_existing:
+            lines.append(
+                f"transactions: {tx_total} total, {tx_new} new, "
+                f"{tx_existing} already imported (skip)"
+            )
+        else:
+            lines.append(
+                f"transactions: {tx_total} valid, {preview.get('error_count', 0)} issues, "
+                f"{shops_affected} shops affected"
+            )
+    lines.extend(
+        [
+            f"🔁 {dup.get('shops_existing', 0)} shops exist → will update contacts",
+            (
+                f"💰 Total outstanding {format_inr(float(totals.get('outstanding', 0)))} "
+                f"across {totals.get('shops', 0)} shops"
+            ),
+            f"📋 New shops: {totals.get('new_shops', 0)}",
+        ]
+    )
     if dup.get("invoices_existing"):
         lines.append(f"🧾 {dup.get('invoices_existing')} invoices already exist → skip")
+    if dup.get("transactions_existing") and not tx_existing:
+        lines.append(f"💳 {dup.get('transactions_existing')} transactions already exist → skip")
     return "\n".join(lines)
 
 
@@ -318,11 +341,13 @@ async def handle_import_action(
                 "Import committed ✅",
                 f"➕ {res.get('imported_shops', 0)} new shops",
                 f"🧾 {res.get('imported_invoices', 0)} invoices",
+                f"💳 {res.get('imported_transactions', 0)} transactions",
                 f"🔄 {res.get('updated_shops', 0)} shops updated",
                 f"⏭ {res.get('skipped_rows', 0)} rows skipped",
                 f"⚠️ {len(errors)} row errors",
-                "Ab shops ko link karne ke liye `/link <shop name ya id>` bhejein.",
             ]
+            + ([res["scores_summary"]] if res.get("scores_summary") else [])
+            + ["Ab shops ko link karne ke liye `/link <shop name ya id>` bhejein."]
         )
         await send_owner(mcp, chat_id, reply)
         return {"ok": True, "reply": reply, **res}
