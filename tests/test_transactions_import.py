@@ -120,6 +120,32 @@ async def test_transactions_fixture_detect_preview_commit(db_env):
         assert out["imported_transactions"] == 10
 
 
+async def test_transactions_missing_id_warns_and_duplicate_rows_skip(db_env):
+    csv_data = (
+        b"Shop Name,Payment Date,Amount,Invoice No\n"
+        b"Sharma Traders,20-01-2027,700,INV-DUP\n"
+        b"Sharma Traders,20-01-2027,700,INV-DUP\n"
+    )
+    warning = (
+        "⚠️ 2 transactions have no transaction ID — re-import dedupe will use "
+        "date+amount+invoice. Duplicate-looking rows will be skipped on re-import."
+    )
+    async with session_scope() as s:
+        preview = await preview_import(
+            s, "biz_demo", filename="tx_no_id.csv", data=csv_data, import_type="transactions"
+        )
+        assert preview["warnings"] == [warning]
+        assert preview["transactions"]["total"] == 2
+        assert preview["transactions"]["new"] == 1
+        assert preview["transactions"]["existing"] == 1
+        assert any(
+            row.get("_existing_transaction") for row in preview["sample_rows"]
+        )
+        committed = await commit_import(s, "biz_demo", preview["import_id"])
+        assert committed["imported_transactions"] == 1
+        assert committed["skipped_rows"] == 1
+
+
 async def test_split_invoice_and_payment_columns(db_env):
     csv_data = (
         b"Shop Name,Invoice No,Invoice Date,Amount,Payment Date,Mode,Reference\n"

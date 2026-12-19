@@ -104,6 +104,7 @@ def render_preview_card(filename: str, preview: dict) -> str:
         f"✅ {preview.get('valid_count', 0)} valid rows",
         issue_line,
     ]
+    lines.extend(str(w) for w in (preview.get("warnings") or []) if str(w).strip())
     tx_total = int(tx.get("total", totals.get("transactions_total", 0)) or 0)
     if tx_total:
         tx_new = int(tx.get("new", totals.get("transactions_new", 0)) or 0)

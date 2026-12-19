@@ -729,6 +729,7 @@ async def preview_import(
     tx_shops: set[Any] = set()
     seen_tx_ext: set[str] = set()
     seen_tx_keys: set[tuple[Any, str, int, str]] = set()
+    tx_missing_id = 0
 
     for entity_type, row, mapping in entries:
         parsed, row_errors = parse_row(entity_type, row, mapping)
@@ -745,6 +746,12 @@ async def preview_import(
                 seen_invoices[key] = row.row_index
         if not row_errors:
             parsed["_entity_type"] = entity_type
+            if (
+                entity_type == "transactions"
+                and not parsed.get("external_id")
+                and not parsed.get("reference")
+            ):
+                tx_missing_id += 1
             existing_shop = None
             canonical = shop_key
             if shop_key is not None:
@@ -848,10 +855,18 @@ async def preview_import(
         "existing": tx_existing,
         "shops_affected": len(tx_shops),
     }
+    warnings: list[str] = []
+    if tx_missing_id:
+        warnings.append(
+            f"⚠️ {tx_missing_id} transactions have no transaction ID — re-import "
+            "dedupe will use date+amount+invoice. Duplicate-looking rows will be "
+            "skipped on re-import."
+        )
     summary = {
         "valid_count": valid_count,
         "error_count": error_count,
         "errors": errors[:100],
+        "warnings": warnings,
         "duplicates": {
             "shops_existing": len(existing_shop_keys),
             "invoices_existing": invoices_existing,
@@ -920,6 +935,7 @@ async def preview_import(
         "duplicates": summary["duplicates"],
         "totals": summary["totals"],
         "transactions": tx_stats,
+        "warnings": warnings,
     }
 
 

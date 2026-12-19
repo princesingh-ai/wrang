@@ -57,6 +57,25 @@ def test_preview_card_format():
     assert "📋 New shops: 3" in card
 
 
+def test_preview_card_renders_transaction_id_warning():
+    warning = (
+        "⚠️ 3 transactions have no transaction ID — re-import dedupe will use "
+        "date+amount+invoice. Duplicate-looking rows will be skipped on re-import."
+    )
+    card = render_preview_card(
+        "tx.csv",
+        {
+            "valid_count": 3,
+            "error_count": 0,
+            "warnings": [warning],
+            "transactions": {"total": 3, "new": 3, "existing": 0, "shops_affected": 1},
+            "duplicates": {"shops_existing": 0},
+            "totals": {"outstanding": 0, "new_shops": 0, "shops": 1},
+        },
+    )
+    assert warning in card
+
+
 async def test_owner_upload_preview_list_repreview_and_confirm(db_env, mcp_client):
     async with session_scope() as s:
         before = (await s.execute(select(func.count()).select_from(Shop))).scalar_one()
