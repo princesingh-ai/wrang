@@ -54,7 +54,7 @@ async def test_double_malformed_falls_back_to_p5():
             self.outputs = ["nope", "still nope", '{"intent":"business_summary"}']
             self.i = 0
 
-        async def complete(self, messages, temperature=0.2):
+        async def complete(self, messages, temperature=0.2, **kwargs):
             out = self.outputs[min(self.i, len(self.outputs) - 1)]
             self.i += 1
             return out
@@ -88,7 +88,7 @@ class QueueLLM:
     def __init__(self, outputs):
         self.outputs = list(outputs)
 
-    async def complete(self, messages, temperature=0.2):
+    async def complete(self, messages, temperature=0.2, **kwargs):
         return self.outputs.pop(0)
 
 

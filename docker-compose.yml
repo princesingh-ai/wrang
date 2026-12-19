@@ -2,15 +2,15 @@ services:
   db:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: wrang
-      POSTGRES_PASSWORD: wrang
-      POSTGRES_DB: wrang
+      POSTGRES_USER: ${POSTGRES_USER:-wrang}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wrang}
+      POSTGRES_DB: ${POSTGRES_DB:-wrang}
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U wrang"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wrang}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -19,7 +19,7 @@ services:
     build: .
     env_file: .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://wrang:wrang@db:5432/wrang
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-wrang}:${POSTGRES_PASSWORD:-wrang}@db:5432/${POSTGRES_DB:-wrang}
     ports:
       - "8000:8000"
     depends_on:

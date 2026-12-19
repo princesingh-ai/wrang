@@ -26,7 +26,7 @@ def test_no_mark_paid_tool_exists():
 
 async def test_p4_mismatched_llm_math_is_rejected():
     class FakeLLM:
-        async def complete(self, messages, temperature=0.2):
+        async def complete(self, messages, temperature=0.2, **kwargs):
             return '{"message":"Pay now","math":{"original":45000,"discount":1,"payable":44999}}'
 
     msg, meta = await draft_with_p4(
@@ -51,7 +51,7 @@ async def test_orchestrator_refuses_tool_calls_beyond_four():
         def __init__(self):
             self.n = 0
 
-        async def complete(self, messages, temperature=0.2):
+        async def complete(self, messages, temperature=0.2, **kwargs):
             self.n += 1
             if self.n <= 5:
                 return '{"type":"tool_call","tool":"get_outstanding","args":{}}'

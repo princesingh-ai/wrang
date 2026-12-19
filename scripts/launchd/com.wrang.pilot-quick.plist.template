@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Wrang local pilot supervisor without cloudflared (Quick Tunnel runs manually). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.wrang.pilot</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>cd "__REPO_PATH__" || exit 1
+exec caffeinate -dims docker compose up</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/wrang-pilot.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/wrang-pilot.err</string>
+</dict>
+</plist>

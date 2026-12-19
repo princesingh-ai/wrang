@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Wrang local pilot supervisor; backup hour placeholder: __BACKUP_HOUR__ -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.wrang.pilot</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>cd "__REPO_PATH__" || exit 1
+caffeinate -dims docker compose up &amp;
+p1=$!
+cloudflared tunnel run __CLOUDFLARED_TUNNEL__ &amp;
+p2=$!
+while kill -0 $p1 2&gt;/dev/null &amp;&amp; kill -0 $p2 2&gt;/dev/null; do sleep 5; done
+kill $p1 $p2 2>/dev/null
+wait
+exit 1</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/wrang-pilot.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/wrang-pilot.err</string>
+</dict>
+</plist>
