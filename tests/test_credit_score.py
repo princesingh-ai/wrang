@@ -501,8 +501,59 @@ async def test_campaign_all_new_warns_and_is_not_empty(db_env, mcp_client):
     assert all(
         str(row["label"]).lower() == "new" for row in plan["candidates"]
     )
+    outstanding = [float(row["outstanding"]) for row in plan["candidates"]]
+    assert outstanding == sorted(outstanding, reverse=True)
     expected = (
         f"⚠️ {len(plan['candidates'])} shops ka track record nahi hai (New) "
         "— ranking sirf outstanding ke hisaab se"
     )
     assert expected in plan["warnings"]
+
+
+async def test_campaign_sort_keeps_reliable_above_high_outstanding_new(
+    db_env, mcp_client
+):
+    reliable_ids = [
+        await _make_scored_shop(f"Sort Reliable {idx}", count=5, late_days=0)
+        for idx in range(2)
+    ]
+    new_ids = [
+        await _make_scored_shop(f"Sort New {idx}", count=1, late_days=0)
+        for idx in range(3)
+    ]
+    # Reliable shops have low outstanding; New shops have high outstanding.
+    amounts = {
+        reliable_ids[0]: 100000,
+        reliable_ids[1]: 50000,
+        new_ids[0]: 300000,
+        new_ids[1]: 900000,
+        new_ids[2]: 500000,
+    }
+    async with session_scope() as s:
+        for sid, amount in amounts.items():
+            s.add(
+                Invoice(
+                    business_id="biz_demo",
+                    shop_id=sid,
+                    invoice_no=f"SORT-OPEN-{sid}",
+                    amount_paise=amount,
+                    due_date=TODAY - timedelta(days=4),
+                    status="open",
+                )
+            )
+        await s.flush()
+    async with mcp_client() as mcp:
+        plan = await mcp.call(
+            "campaigns",
+            "plan_collection_campaign",
+            {"target_amount": 1000000},
+        )
+    assert plan["ok"]
+    by_id = {row["shop_id"]: row for row in plan["candidates"]}
+    positions = {row["shop_id"]: idx for idx, row in enumerate(plan["candidates"])}
+    assert positions[reliable_ids[0]] < positions[reliable_ids[1]]
+    assert positions[reliable_ids[1]] < positions[new_ids[1]]
+    assert positions[new_ids[1]] < positions[new_ids[2]] < positions[new_ids[0]]
+    assert by_id[reliable_ids[1]]["label"] == "Reliable"
+    assert by_id[new_ids[1]]["label"] == "New"
+    assert by_id[new_ids[1]]["outstanding"] > by_id[reliable_ids[0]]["outstanding"]

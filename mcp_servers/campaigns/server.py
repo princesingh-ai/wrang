@@ -109,12 +109,12 @@ async def plan_collection_campaign(target_amount: float, segment: str | None = N
                     if seg not in (label.lower(), normalized):
                         continue
                 candidates.append((shop, out, score))
-            candidates.sort(
-                key=lambda row: (
-                    LABEL_RANK.get(row[2]["label"], 9),
-                    -((row[2]["score"] or 0) * row[1]),
-                )
-            )
+            def sort_key(row):
+                rank = LABEL_RANK.get(row[2]["label"], 9)
+                weighted = 0 if rank == 3 else (row[2]["score"] or 0) * row[1]
+                return (rank, -weighted, -row[1])
+
+            candidates.sort(key=sort_key)
             remaining = target_paise
             total_eligible = sum(out for _, out, _ in candidates)
             result = []
