@@ -1,13 +1,26 @@
+import os
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class ConfigError(RuntimeError):
+    pass
+
+
+_ENV_FILE = os.getenv("WRANG_ENV_FILE", ".env") or None
+
+
+def _is_local_base_url(url: str) -> bool:
+    lowered = url.lower()
+    return "localhost" in lowered or "127.0.0.1" in lowered
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env", extra="ignore", case_sensitive=False, env_ignore_empty=True
+        env_file=_ENV_FILE, extra="ignore", case_sensitive=False, env_ignore_empty=True
     )
 
     env: str = "dev"
@@ -27,6 +40,8 @@ class Settings(BaseSettings):
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
     razorpay_test_mode: bool = True
+    payment_mode: str = "razorpay"
+    public_base_url: str = "http://localhost:8000"
 
     business_id: str = "biz_demo"
     business_name: str = "Sharma Wholesale"
@@ -52,6 +67,33 @@ class Settings(BaseSettings):
         if "@" not in password:
             return v
         return f"{scheme}://{user}:{password.replace('@', '%40')}@{host}"
+
+    @field_validator("payment_mode")
+    @classmethod
+    def _valid_payment_mode(cls, v: str) -> str:
+        mode = v.strip().lower()
+        if mode not in ("razorpay", "simulator"):
+            raise ValueError("PAYMENT_MODE must be 'razorpay' or 'simulator'")
+        return mode
+
+    @field_validator("public_base_url")
+    @classmethod
+    def _clean_public_base_url(cls, v: str) -> str:
+        return v.strip().rstrip("/")
+
+    @model_validator(mode="after")
+    def _runtime_guards(self) -> "Settings":
+        if self.env == "prod" and self.payment_mode == "simulator":
+            raise ConfigError("PAYMENT_MODE=simulator is not allowed when ENV=prod")
+        if _is_local_base_url(self.public_base_url):
+            message = (
+                "PUBLIC_BASE_URL points to localhost/127.0.0.1; phone links will not open. "
+                "Use the cloudflared Quick Tunnel URL (https://<...>.trycloudflare.com)."
+            )
+            if self.env != "dev":
+                raise ConfigError(message)
+            print(f"WARNING: {message}")
+        return self
 
     @field_validator("owner_telegram_ids", mode="before")
     @classmethod

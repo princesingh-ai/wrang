@@ -31,6 +31,15 @@ class RazorpayClient:
     ) -> dict:
         if amount_paise <= 0:
             raise RazorpayError("amount must be positive")
+        if self.settings.payment_mode == "simulator":
+            token = uuid4().hex[:16]
+            link_id = f"sim_{token}"
+            base = self.settings.public_base_url.rstrip("/")
+            return {
+                "id": link_id,
+                "short_url": f"{base}/dev/pay/{link_id}",
+                "simulated": True,
+            }
         if not self.configured():
             if self.settings.env == "dev":
                 token = uuid4().hex[:16]

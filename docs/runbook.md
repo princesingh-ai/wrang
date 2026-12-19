@@ -134,6 +134,86 @@ Tunnel and plain `scripts/install_launchd.sh`, which supervises `cloudflared tun
 Host Postgres is exposed on port **5433**; inside Compose the app uses `db:5432`.
 Stop the stack with `scripts/local_down.sh`.
 
+### Dry run without Razorpay account (Payment Simulator)
+
+Use simulator mode when no Razorpay keys are available. `create_payment_link` and campaign
+drafts return clickable `https://<tunnel>/dev/pay/sim_...` links; clicking Success, Failure,
+or Refund on that page signs a Razorpay-shaped event and runs it through the exact same
+`/webhooks/razorpay` pipeline (HMAC signature check, idempotency, invoice allocation,
+partial/over-settlement, campaign target update, and audit log).
+
+Set these values in `.env`:
+
+```bash
+ENV=dev
+PAYMENT_MODE=simulator
+PUBLIC_BASE_URL=https://<trycloudflare-url>
+RAZORPAY_WEBHOOK_SECRET=<any random string>
+```
+
+`PUBLIC_BASE_URL` must be the current Quick Tunnel URL when testing from a phone; restart
+the app after setting it (and after any Quick Tunnel restart, since the URL rotates):
+
+```bash
+docker compose restart app
+```
+
+Full flow:
+
+1. Owner sends a collection request in Telegram, e.g. "2 lakh urgent".
+2. Approve the draft campaign from the owner console.
+3. Customer bot receives the link; open `https://<tunnel>/dev/pay/sim_...` (or open it
+   locally at `http://localhost:8000/dev/pay/sim_...`).
+4. Tap **Simulate Payment Success (UPI)**. The invoice moves to `paid`/`settled`, the
+   payment is recorded with `signature_verified=true`, and the campaign target is marked
+   paid. Owner `status?` / `get_payment_status` reflects the settlement.
+5. Verify the signed webhook was stored and settled:
+
+```bash
+docker compose exec -T db psql -U wrang -d wrang -c "select event_id, payment_id, processed_at from processed_webhook_events order by processed_at desc limit 5;"
+docker compose exec -T db psql -U wrang -d wrang -c "select id, status, razorpay_payment_id from payments order by created_at desc limit 5;"
+docker compose exec -T db psql -U wrang -d wrang -c "select invoice_no, status from invoices order by created_at desc limit 5;"
+```
+
+Failure and refund checks:
+
+- **Simulate Payment Failed** triggers `payment.failed`: audited only, invoice stays open,
+  link status becomes `failed` (retry Success afterwards to settle).
+- **Simulate Refund** triggers `refund.processed`: enabled only after a successful payment;
+  it marks the payment `reversed` and reopens the invoice.
+- Double-tapping Success (or resubmitting the form) is idempotent: simulated event/payment
+  ids are deterministic per link, so no duplicate payment or double settlement occurs.
+
+Guardrails: `PAYMENT_MODE` defaults to `razorpay` in code; `ENV=prod` with
+`PAYMENT_MODE=simulator` refuses startup with `ConfigError`; all `/dev/*` routes return 404
+when `ENV!=dev`.
+
+### Switching to real Razorpay (test/live)
+
+No code changes are needed: flip `.env` and restart the app. For test mode:
+
+```bash
+ENV=dev
+PAYMENT_MODE=razorpay
+RAZORPAY_KEY_ID=rzp_test_<your-key-id>
+RAZORPAY_KEY_SECRET=<your-key-secret>
+RAZORPAY_WEBHOOK_SECRET=<same random string as the Razorpay dashboard webhook>
+RAZORPAY_TEST_MODE=true
+```
+
+```bash
+docker compose restart app
+```
+
+In Razorpay dashboard → Settings → Webhooks → Add endpoint, set the URL to
+`https://<tunnel>/webhooks/razorpay` with the same secret and subscribe to
+`payment.captured`, `payment.failed`, `payment_link.paid`, `order.paid`,
+`refund.processed`. New `create_payment_link` / campaign send calls now use the Razorpay
+API and return real `https://rzp.io/...` short URLs instead of `/dev/pay/sim_...`.
+
+For live mode, use live keys and `RAZORPAY_TEST_MODE=false` (pilot stays test mode). Never
+set `PAYMENT_MODE=simulator` with `ENV=prod` (startup fails with `ConfigError`).
+
 ### Razorpay webhook setup
 
 In Razorpay dashboard → Settings → Webhooks → Add endpoint:

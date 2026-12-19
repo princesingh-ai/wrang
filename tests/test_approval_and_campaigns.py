@@ -54,7 +54,7 @@ async def test_draft_has_tool_math_and_send_requires_approval(mcp_client):
             assert camp.status == "sent"
             assert "Sharma Wholesale" in target.message
             assert "Wrang" not in target.message
-            assert "rzp.io" in target.message
+            assert "rzp.io" in target.message or "/dev/pay/sim_" in target.message
 
 
 async def test_approval_expires_after_60_minutes(mcp_client):

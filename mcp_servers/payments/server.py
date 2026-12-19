@@ -1,6 +1,7 @@
 """Payments MCP server — links, claims, status, allocation, reversal."""
 
 import json
+from datetime import timedelta
 
 from mcp.server.mcpserver import MCPServer
 from sqlalchemy import select
@@ -83,6 +84,9 @@ async def create_payment_link(
                 razorpay_link_id=res["id"],
                 url=res["short_url"],
                 campaign_id=campaign_id,
+                status="pending",
+                expires_at=utcnow() + timedelta(days=expire_days),
+                notes_json=notes,
                 created_at=utcnow(),
             )
             s.add(link)
