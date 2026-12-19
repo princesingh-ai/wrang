@@ -306,6 +306,134 @@ async def test_owner_score_override_and_reset_commands(db_env, mcp_client):
             assert shop.score_override_label is None
 
 
+async def test_on_time_pct_only_counts_matched_paid_invoices(db_env):
+    shop_id = await _make_scored_shop(
+        "Matched Paid Shop", lates=[0, 0, 0, 0, 2]
+    )
+    async with session_scope() as s:
+        for idx in range(5):
+            s.add(
+                Invoice(
+                    business_id="biz_demo",
+                    shop_id=shop_id,
+                    invoice_no=f"OPEN-{idx}",
+                    amount_paise=100000,
+                    due_date=TODAY - timedelta(days=3),
+                    status="open",
+                )
+            )
+        for idx in range(2):
+            s.add(
+                Invoice(
+                    business_id="biz_demo",
+                    shop_id=shop_id,
+                    invoice_no=f"PAID-NO-TX-{idx}",
+                    amount_paise=100000,
+                    due_date=TODAY - timedelta(days=30),
+                    status="paid",
+                )
+            )
+        await s.flush()
+    async with session_scope() as s:
+        scored = await recompute_shop_score(s, shop_id)
+    assert scored["on_time_pct"] == 0.8
+
+
+def test_payment_consistency_bounded_stddev():
+    def consistency(lates):
+        invoices = [
+            SimpleNamespace(
+                invoice_no=f"INV-{idx}",
+                due_date=TODAY,
+                created_at=datetime.combine(TODAY, time.min),
+            )
+            for idx in range(len(lates))
+        ]
+        paid = {
+            f"inv-{idx}": TODAY + timedelta(days=late)
+            for idx, late in enumerate(lates)
+        }
+        return compute_on_time_stats(invoices, paid, TODAY)["payment_consistency"]
+
+    assert consistency([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) == 1.0
+    assert consistency([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]) >= 0.85
+    assert consistency([0, 20]) <= 0.30
+
+
+async def test_dispute_rate_uses_last_12_and_handles_small_shops(db_env):
+    shop_id = await _make_scored_shop(
+        "Dispute Window Shop", lates=[0, 0, 0, 0, 0], disputed=3
+    )
+    async with session_scope() as s:
+        for idx in range(4):
+            s.add(
+                Invoice(
+                    business_id="biz_demo",
+                    shop_id=shop_id,
+                    invoice_no=f"WINDOW-OPEN-{idx}",
+                    amount_paise=100000,
+                    due_date=TODAY - timedelta(days=2),
+                    status="open",
+                )
+            )
+        await s.flush()
+    async with session_scope() as s:
+        scored = await recompute_shop_score(s, shop_id)
+    assert scored["dispute_rate"] == 0.25
+
+    async with session_scope() as s:
+        small = Shop(
+            business_id="biz_demo",
+            name="Small Dispute Shop",
+            language_pref="hinglish",
+            responsiveness=0.5,
+        )
+        s.add(small)
+        await s.flush()
+        for idx in range(3):
+            inv_no = f"SMALL-{idx}"
+            s.add(
+                Invoice(
+                    business_id="biz_demo",
+                    shop_id=small.id,
+                    invoice_no=inv_no,
+                    amount_paise=100000,
+                    due_date=TODAY + timedelta(days=5),
+                    status="paid",
+                )
+            )
+            s.add(
+                Transaction(
+                    business_id="biz_demo",
+                    shop_id=small.id,
+                    transaction_date=TODAY,
+                    amount=Decimal("1000"),
+                    method="upi",
+                    direction="credit",
+                    source="import",
+                    invoice_no=inv_no,
+                )
+            )
+        for _ in range(2):
+            s.add(
+                Transaction(
+                    business_id="biz_demo",
+                    shop_id=small.id,
+                    transaction_date=TODAY,
+                    amount=Decimal("500"),
+                    method="upi",
+                    direction="credit",
+                    source="import",
+                )
+            )
+        await s.flush()
+        small_id = small.id
+    async with session_scope() as s:
+        small_score = await recompute_shop_score(s, small_id)
+    assert small_score["dispute_rate"] == 0.0
+    assert small_score["score"] is not None
+
+
 async def test_owner_orchestrator_surfaces_tool_warnings_outside_llm(db_env):
     warning = "⚠️ Sharma Traders: outstanding ₹62,000 over credit limit ₹10,000"
 

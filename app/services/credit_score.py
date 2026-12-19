@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from statistics import pstdev
 from typing import Any
@@ -100,7 +100,7 @@ def compute_on_time_stats(
         }
     on_time_pct = on_time_count / len(lates)
     avg_days_late = sum(lates) / len(lates)
-    consistency = 1.0 - (pstdev(lates) / max(avg_days_late, 1.0))
+    consistency = 1.0 - (pstdev(lates) / 14.0)
     return {
         "on_time_pct": on_time_pct,
         "avg_days_late": avg_days_late,
@@ -181,9 +181,17 @@ async def recompute_shop_score(
         .scalars()
         .all()
     )
-    total_invoices = len(invoices)
-    disputed_count = sum(1 for inv in invoices if inv.status == "disputed")
-    dispute_rate = (disputed_count / total_invoices) if total_invoices else 0.0
+    recent_invoices = sorted(
+        invoices,
+        key=lambda inv: (
+            inv.created_at or datetime.min,
+            inv.due_date or date.min,
+        ),
+        reverse=True,
+    )[:SCORE_WINDOW]
+    total_invoices = len(recent_invoices)
+    disputed_count = sum(1 for inv in recent_invoices if inv.status == "disputed")
+    dispute_rate = min(1.0, disputed_count / max(total_invoices, 1))
 
     earliest_by_invoice: dict[str, date] = {}
     for tx in tx_all:
@@ -195,7 +203,12 @@ async def recompute_shop_score(
             earliest_by_invoice[key] = tx.transaction_date
 
     paid_invoices = sorted(
-        (inv for inv in invoices if inv.status == "paid"),
+        (
+            inv
+            for inv in invoices
+            if inv.status == "paid"
+            and str(inv.invoice_no).strip().lower() in earliest_by_invoice
+        ),
         key=lambda inv: (inv.due_date or date.min, inv.created_at or date.min),
         reverse=True,
     )[:SCORE_WINDOW]
