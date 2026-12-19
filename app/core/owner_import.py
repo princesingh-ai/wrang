@@ -340,11 +340,13 @@ async def handle_import_action(
                 "Import committed ✅",
                 f"➕ {res.get('imported_shops', 0)} new shops",
                 f"🧾 {res.get('imported_invoices', 0)} invoices",
+                f"💳 {res.get('imported_transactions', 0)} transactions",
                 f"🔄 {res.get('updated_shops', 0)} shops updated",
                 f"⏭ {res.get('skipped_rows', 0)} rows skipped",
                 f"⚠️ {len(errors)} row errors",
-                "Ab shops ko link karne ke liye `/link <shop name ya id>` bhejein.",
             ]
+            + ([res["scores_summary"]] if res.get("scores_summary") else [])
+            + ["Ab shops ko link karne ke liye `/link <shop name ya id>` bhejein."]
         )
         await send_owner(mcp, chat_id, reply)
         return {"ok": True, "reply": reply, **res}

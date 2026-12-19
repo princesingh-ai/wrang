@@ -11,9 +11,11 @@ from app.channels.base import action_button
 from app.config import get_settings
 from app.core import owner_import
 from app.core.audit import log_audit
-from app.models import Import, Shop
+from app.models import Import, Shop, Transaction
 from app.models.db import session_scope
+from app.services.credit_score import recompute_shop_score
 from app.services.ledger_import import normalize_phone, validate_email
+from app.services.shop_links import resolve_shop
 
 
 async def handle_addshop(
@@ -69,6 +71,15 @@ async def handle_addshop(
                 shop.email = email
             action = "shop.quick_updated"
             created = False
+        has_tx = (
+            await s.execute(
+                select(Transaction.id)
+                .where(Transaction.shop_id == shop.id, Transaction.direction == "credit")
+                .limit(1)
+            )
+        ).first() is not None
+        if has_tx:
+            await recompute_shop_score(s, shop.id)
         shop_id = shop.id
         await log_audit(
             s,
@@ -163,6 +174,141 @@ async def handle_import_list(
     reply = "\n".join(lines)
     await owner_import.send_owner(mcp, chat_id, reply, actions or None)
     return {"ok": True, "reply": reply, "imports": rows}
+
+
+async def _resolve_shop_or_reply(
+    *, mcp: Any, bid: str, chat_id: str, query: str, usage: str
+) -> tuple[Shop | None, dict | None]:
+    if not query.strip():
+        reply = f"Use: {usage}"
+        await owner_import.send_owner(mcp, chat_id, reply)
+        return None, {"ok": False, "reply": reply}
+    async with session_scope() as s:
+        shop = await resolve_shop(s, bid, query)
+        if shop is None:
+            reply = f"Shop nahi mili: {query}"
+            await owner_import.send_owner(mcp, chat_id, reply)
+            return None, {"ok": False, "reply": reply}
+        return shop, None
+
+
+async def handle_score(*, mcp: Any, bid: str, chat_id: str, query: str) -> dict:
+    shop, failed = await _resolve_shop_or_reply(
+        mcp=mcp, bid=bid, chat_id=chat_id, query=query, usage="/score <shop>"
+    )
+    if failed is not None:
+        return failed
+    res = await mcp.call("ledger", "get_shop_score", {"shop_id": shop.id})
+    if not res.get("ok"):
+        reply = f"Score nahi mila: {res.get('error', 'unknown error')}"
+        await owner_import.send_owner(mcp, chat_id, reply)
+        return {"ok": False, "reply": reply}
+    label = res.get("label") or "New"
+    score = res.get("score")
+    score_text = f"{score}/100" if score is not None else "— (New)"
+    lines = [f"{shop.name} — {label}", f"Score: {score_text}"]
+    if res.get("overridden"):
+        reason = res.get("override_reason") or "owner override"
+        lines.append(f"Override: {label} ({reason})")
+    on_time = res.get("on_time_pct")
+    avg_late = res.get("avg_days_late")
+    dispute = res.get("dispute_rate")
+    if on_time is not None:
+        lines.append(
+            f"On-time: {float(on_time) * 100:.0f}% | Avg late: {float(avg_late or 0):.1f} days"
+            f" | Disputes: {float(dispute or 0) * 100:.0f}%"
+        )
+    comps = res.get("components") or {}
+    weighted = comps.get("weighted") or {}
+    if weighted:
+        lines.append(
+            "Components: "
+            + ", ".join(f"{k}={v}" for k, v in weighted.items())
+        )
+    txs = res.get("last_transactions") or []
+    lines.append("Last transactions:" if txs else "Last transactions: koi nahi")
+    for tx in txs[:5]:
+        amt = owner_import.format_inr(float(tx.get("amount") or 0))
+        parts = [str(tx.get("date") or "—"), amt, str(tx.get("method") or "—")]
+        if tx.get("invoice_no"):
+            parts.append(f"inv {tx['invoice_no']}")
+        lines.append("- " + " · ".join(parts))
+    reply = "\n".join(lines)
+    await owner_import.send_owner(mcp, chat_id, reply)
+    return {"ok": True, "reply": reply, "score": res}
+
+
+async def handle_score_override(
+    *, mcp: Any, bid: str, chat_id: str, sender_id: str, arg: str
+) -> dict:
+    usage = "/score_override <shop> <label> <reason>"
+    match = re.match(
+        r"^(.*\S)\s+(Reliable|Okay|Risky)\s+(.+)$", (arg or "").strip(), re.IGNORECASE
+    )
+    if not match:
+        reply = f"Use: {usage}"
+        await owner_import.send_owner(mcp, chat_id, reply)
+        return {"ok": False, "reply": reply}
+    query, label, reason = match.group(1).strip(), match.group(2), match.group(3).strip()
+    shop, failed = await _resolve_shop_or_reply(
+        mcp=mcp, bid=bid, chat_id=chat_id, query=query, usage=usage
+    )
+    if failed is not None:
+        return failed
+    res = await mcp.call(
+        "ledger",
+        "score_override",
+        {"shop_id": shop.id, "label": label, "reason": reason},
+    )
+    if not res.get("ok"):
+        reply = f"Override nahi hua: {res.get('error', 'unknown error')}"
+        await owner_import.send_owner(mcp, chat_id, reply)
+        return {"ok": False, "reply": reply}
+    async with session_scope() as s:
+        await log_audit(
+            s,
+            bid,
+            "score.overridden",
+            actor_type="owner",
+            actor_id=sender_id,
+            entity_type="shop",
+            entity_id=shop.id,
+            details={"label": res.get("label"), "reason": reason},
+        )
+    reply = (
+        f"{shop.name}: label ab {res.get('label')} (override)\n"
+        f"Reason: {reason}\nScore value same hai; reset ke liye /score_reset {shop.name}"
+    )
+    await owner_import.send_owner(mcp, chat_id, reply)
+    return {"ok": True, "reply": reply, "overridden": True, **res}
+
+
+async def handle_score_reset(
+    *, mcp: Any, bid: str, chat_id: str, sender_id: str, query: str
+) -> dict:
+    shop, failed = await _resolve_shop_or_reply(
+        mcp=mcp, bid=bid, chat_id=chat_id, query=query, usage="/score_reset <shop>"
+    )
+    if failed is not None:
+        return failed
+    res = await mcp.call("ledger", "score_reset", {"shop_id": shop.id})
+    if not res.get("ok"):
+        reply = f"Reset nahi hua: {res.get('error', 'unknown error')}"
+        await owner_import.send_owner(mcp, chat_id, reply)
+        return {"ok": False, "reply": reply}
+    async with session_scope() as s:
+        await log_audit(
+            s,
+            bid,
+            "score.reset",
+            actor_type="owner",
+            actor_id=sender_id,
+            entity_type="shop",
+            entity_id=shop.id,
+        )
+    reply = f"{shop.name}: override hat gaya, label {res.get('label')}"
+    await owner_import.send_owner(mcp, chat_id, reply)
+    return {"ok": True, "reply": reply, "overridden": False, **res}
 
 
 async def handle_repreview_action(
