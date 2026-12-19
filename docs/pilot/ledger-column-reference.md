@@ -57,6 +57,10 @@ Receipt No, Voucher or transaction date/mode/reference plus amount.
 - **Dedupe**: `external_id` when present; otherwise `(shop_id, transaction_date, amount,
   invoice_no)`. Re-imports skip already-imported rows and preview shows
   `transactions: N total, X new, Y already imported (skip)`.
+  **Recommend providing a transaction ID / voucher number column for reliable re-import.**
+  When valid rows lack both `external_id` and `reference`, preview shows
+  `⚠️ N transactions have no transaction ID — re-import dedupe will use
+  date+amount+invoice. Duplicate-looking rows will be skipped on re-import.`
 - **Split invoice + payment rows**: a row that has both invoice fields (`invoice_no`,
   amount, invoice/due date) and payment fields (payment date, mode/reference) splits into
   an invoice row plus a transaction row referencing the same `invoice_no`. The invoice is
@@ -89,14 +93,26 @@ Imported payment history drives a deterministic credit score (never LLM). Stored
 `shops`: `total_transactions`, `total_paid_amount`, `avg_days_late`, `on_time_pct`,
 `last_transaction_date`, `last_transaction_mode`, `credit_score`, `credibility_label`,
 `score_computed_at`, `shop_score_components_json`, `score_override_label`,
-`score_override_reason`.
+`score_override_reason`, `overridden_at`, `overridden_by`.
 
 - Fewer than 5 credit transactions → score `NULL`, label `New`.
-- 5+ transactions → uses the last 12 credit transactions plus paid invoices. Formula:
-  `round(35*on_time + 20*(1-min(avg_days_late/30,1)) + 20*(1-dispute_rate) +
+- 5+ transactions → uses the last 12 credit transactions plus the last 12 paid invoices
+  that have a matching credit transaction (same shop, case-insensitive `invoice_no`).
+  `on_time_pct` / `avg_days_late` exclude paid-without-transaction, open and disputed
+  invoices from the denominator.
+  `dispute_rate = min(1, disputed / max(total, 1))` over the last 12 shop invoices,
+  counting only `status='disputed'`.
+  `payment_consistency = max(0, 1 - pstdev(days_late) / 14)`, so a perfect shop gets
+  1.0 and a small 2-day slip stays ≥ 0.85.
+  Formula:
+  `round(35*on_time_pct + 20*(1-min(avg_days_late/30,1)) + 20*(1-dispute_rate) +
   15*payment_consistency + 10*(recency*0.5 + volume*0.5))`.
 - Labels: `Reliable` ≥ 80, `Okay` 50–79, `Risky` < 50. If a paid invoice has no
   `due_date`, due date falls back to `created_at + 7 days`.
-- Owner override (`/score_override <shop> <label> <reason>`) changes the displayed label
-  and reason only; `credit_score` and `score_computed_at` stay unchanged.
-  `/score_reset <shop>` clears the override and restores the computed label.
+- Owner override (`/score_override <shop> <label> <reason>`) accepts `reliable`, `okay`
+  or `risky` case-insensitively, rejects invalid labels or shops from another business,
+  and changes the displayed label and reason only (`credit_score` and
+  `score_computed_at` stay unchanged). `overridden_at` / `overridden_by` record who set
+  it; audit action is `score_override`. `/score_reset <shop>` clears override label,
+  reason, `overridden_at` and `overridden_by`, restores the computed label, and writes
+  audit action `score_reset`.
