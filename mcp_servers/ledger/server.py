@@ -218,7 +218,9 @@ async def get_shop_score(shop_id: str) -> dict:
 
 
 @mcp.tool()
-async def score_override(shop_id: str, label: str, reason: str) -> dict:
+async def score_override(
+    shop_id: str, label: str, reason: str, overridden_by: str | None = None
+) -> dict:
     """Owner override: set label + reason without changing score_computed_at."""
     try:
         async with session_scope() as s:
@@ -230,7 +232,9 @@ async def score_override(shop_id: str, label: str, reason: str) -> dict:
             if shop is None:
                 return err("shop not found")
             try:
-                await override_shop_score(s, shop_id, label, reason)
+                await override_shop_score(
+                    s, shop_id, label, reason, overridden_by=overridden_by
+                )
             except ValueError as exc:
                 return err(str(exc))
             await s.refresh(shop)

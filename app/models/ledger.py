@@ -51,6 +51,10 @@ class Shop(Base):
     shop_score_components_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     score_override_label: Mapped[str | None] = mapped_column(String(16), nullable=True)
     score_override_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    overridden_at: Mapped[DateTime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    overridden_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[DateTime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 

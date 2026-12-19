@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.channels.base import InboundMessage
 from app.core.owner_orchestrator import handle_owner_message
-from app.models import AuditLog, Invoice, Shop, Transaction
+from app.models import AuditLog, Business, Invoice, Shop, Transaction
 from app.models.db import session_scope
 from app.services.credit_score import (
     compute_on_time_stats,
@@ -190,7 +190,12 @@ async def test_score_override_set_read_reset_via_mcp(db_env, mcp_client):
         over = await mcp.call(
             "ledger",
             "score_override",
-            {"shop_id": shop_id, "label": "Risky", "reason": "owner knows better"},
+            {
+                "shop_id": shop_id,
+                "label": "Risky",
+                "reason": "owner knows better",
+                "overridden_by": "12345",
+            },
         )
         assert over["ok"] and over["overridden"] is True
         assert over["label"] == "Risky"
@@ -198,6 +203,8 @@ async def test_score_override_set_read_reset_via_mcp(db_env, mcp_client):
             shop = await s.get(Shop, shop_id)
             assert shop.credibility_label == "Risky"
             assert shop.score_override_reason == "owner knows better"
+            assert shop.overridden_at is not None
+            assert shop.overridden_by == "12345"
             assert shop.credit_score == score_before
             assert shop.score_computed_at == computed_at_before
         read = await mcp.call("ledger", "get_shop_score", {"shop_id": shop_id})
@@ -212,6 +219,8 @@ async def test_score_override_set_read_reset_via_mcp(db_env, mcp_client):
             shop = await s.get(Shop, shop_id)
             assert shop.score_override_label is None
             assert shop.score_override_reason is None
+            assert shop.overridden_at is None
+            assert shop.overridden_by is None
             assert shop.credibility_label == "Reliable"
             assert shop.score_computed_at == computed_at_before
 
@@ -290,11 +299,21 @@ async def test_owner_score_override_and_reset_commands(db_env, mcp_client):
             shop = await s.get(Shop, shop_id)
             assert shop.credibility_label == "Risky"
             assert shop.score_override_reason == "owner call"
-            assert (
+            assert shop.overridden_at is not None
+            assert shop.overridden_by == "12345"
+            over_audit = (
                 await s.execute(
-                    select(AuditLog).where(AuditLog.action == "score.overridden")
+                    select(AuditLog).where(AuditLog.action == "score_override")
                 )
-            ).first()
+            ).scalars().first()
+            assert over_audit is not None
+            assert over_audit.details_json == {
+                "shop_id": shop_id,
+                "old_label": "Reliable",
+                "new_label": "Risky",
+                "reason": "owner call",
+                "owner_telegram_id": "12345",
+            }
 
         reset = await handle_owner_message(
             mcp=mcp, llm=_NoLLM(), inbound=_owner("/score_reset Owner Score Shop")
@@ -304,6 +323,71 @@ async def test_owner_score_override_and_reset_commands(db_env, mcp_client):
             shop = await s.get(Shop, shop_id)
             assert shop.credibility_label == "Reliable"
             assert shop.score_override_label is None
+            assert shop.score_override_reason is None
+            assert shop.overridden_at is None
+            assert shop.overridden_by is None
+            reset_audit = (
+                await s.execute(
+                    select(AuditLog).where(AuditLog.action == "score_reset")
+                )
+            ).scalars().first()
+            assert reset_audit is not None
+            assert reset_audit.details_json == {
+                "shop_id": shop_id,
+                "old_label": "Risky",
+                "new_label": "Reliable",
+                "reason": None,
+                "owner_telegram_id": "12345",
+            }
+
+
+async def test_owner_score_override_rejects_invalid_label_and_foreign_shop(
+    db_env, mcp_client
+):
+    shop_id = await _make_scored_shop("Tenant Safe Shop", count=5, late_days=0)
+    async with session_scope() as s:
+        s.add(Business(id="biz_other", name="Other Business"))
+        await s.flush()
+        foreign = Shop(
+            business_id="biz_other",
+            name="Foreign Shop",
+            language_pref="hinglish",
+            responsiveness=0.5,
+        )
+        s.add(foreign)
+        await s.flush()
+        foreign_id = foreign.id
+    async with mcp_client() as mcp:
+        bad = await handle_owner_message(
+            mcp=mcp,
+            llm=_NoLLM(),
+            inbound=_owner("/score_override Tenant Safe Shop Super owner call"),
+        )
+        assert bad["ok"] is False
+        assert "Label valid nahi" in bad["reply"]
+        assert "reliable" in bad["reply"]
+        async with session_scope() as s:
+            shop = await s.get(Shop, shop_id)
+            assert shop.credibility_label == "Reliable"
+            assert shop.score_override_label is None
+
+        foreign_res = await handle_owner_message(
+            mcp=mcp,
+            llm=_NoLLM(),
+            inbound=_owner("/score_override Foreign Shop Risky owner call"),
+        )
+        assert foreign_res["ok"] is False
+        assert "nahi" in foreign_res["reply"]
+        async with session_scope() as s:
+            foreign_row = await s.get(Shop, foreign_id)
+            assert foreign_row.credibility_label is None
+            assert foreign_row.score_override_label is None
+        foreign_mcp = await mcp.call(
+            "ledger",
+            "score_override",
+            {"shop_id": foreign_id, "label": "Risky", "reason": "cross tenant"},
+        )
+        assert foreign_mcp["ok"] is False and foreign_mcp["error"] == "shop not found"
 
 
 async def test_on_time_pct_only_counts_matched_paid_invoices(db_env):

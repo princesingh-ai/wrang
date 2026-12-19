@@ -266,7 +266,12 @@ async def recompute_shop_score(
 
 
 async def override_shop_score(
-    session: AsyncSession, shop_id: str, label: str, reason: str
+    session: AsyncSession,
+    shop_id: str,
+    label: str,
+    reason: str,
+    *,
+    overridden_by: str | None = None,
 ) -> Shop:
     normalized = str(label or "").strip().lower()
     if normalized not in OVERRIDE_LABELS:
@@ -277,6 +282,8 @@ async def override_shop_score(
     title = OVERRIDE_LABELS[normalized]
     shop.score_override_label = title
     shop.score_override_reason = (reason or "").strip() or None
+    shop.overridden_at = utcnow()
+    shop.overridden_by = (str(overridden_by).strip() or None) if overridden_by else None
     shop.credibility_label = title
     await session.flush()
     return shop
@@ -294,6 +301,8 @@ async def reset_shop_score(session: AsyncSession, shop_id: str) -> Shop:
         computed = label_for_score(shop.credit_score)
     shop.score_override_label = None
     shop.score_override_reason = None
+    shop.overridden_at = None
+    shop.overridden_by = None
     shop.credibility_label = computed
     await session.flush()
     return shop

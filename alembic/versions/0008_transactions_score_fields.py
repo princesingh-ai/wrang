@@ -72,9 +72,15 @@ def upgrade() -> None:
         "shops", sa.Column("score_override_label", sa.String(length=16), nullable=True)
     )
     op.add_column("shops", sa.Column("score_override_reason", sa.Text(), nullable=True))
+    op.add_column(
+        "shops", sa.Column("overridden_at", sa.DateTime(timezone=True), nullable=True)
+    )
+    op.add_column("shops", sa.Column("overridden_by", sa.String(length=64), nullable=True))
 
 
 def downgrade() -> None:
+    op.drop_column("shops", "overridden_by")
+    op.drop_column("shops", "overridden_at")
     op.drop_column("shops", "score_override_reason")
     op.drop_column("shops", "score_override_label")
     op.drop_column("shops", "shop_score_components_json")

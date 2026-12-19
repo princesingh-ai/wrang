@@ -242,41 +242,72 @@ async def handle_score_override(
     *, mcp: Any, bid: str, chat_id: str, sender_id: str, arg: str
 ) -> dict:
     usage = "/score_override <shop> <label> <reason>"
-    match = re.match(
-        r"^(.*\S)\s+(Reliable|Okay|Risky)\s+(.+)$", (arg or "").strip(), re.IGNORECASE
+    tokens = (arg or "").strip().split()
+    label_idx = next(
+        (
+            idx
+            for idx in range(1, len(tokens) - 1)
+            if tokens[idx].lower() in ("reliable", "okay", "risky")
+        ),
+        None,
     )
-    if not match:
-        reply = f"Use: {usage}"
+    if label_idx is None:
+        if len(tokens) >= 3:
+            reply = (
+                "Label valid nahi hai. Sirf reliable, okay, ya risky allowed hain.\n"
+                f"Use: {usage}"
+            )
+        else:
+            reply = f"Use: {usage}"
         await owner_import.send_owner(mcp, chat_id, reply)
         return {"ok": False, "reply": reply}
-    query, label, reason = match.group(1).strip(), match.group(2), match.group(3).strip()
+    query = " ".join(tokens[:label_idx]).strip()
+    label = tokens[label_idx]
+    reason = " ".join(tokens[label_idx + 1 :]).strip()
     shop, failed = await _resolve_shop_or_reply(
         mcp=mcp, bid=bid, chat_id=chat_id, query=query, usage=usage
     )
     if failed is not None:
         return failed
+    if shop.business_id != bid:
+        reply = "Yeh shop is business ki nahi hai."
+        await owner_import.send_owner(mcp, chat_id, reply)
+        return {"ok": False, "reply": reply}
+    old_label = shop.credibility_label
     res = await mcp.call(
         "ledger",
         "score_override",
-        {"shop_id": shop.id, "label": label, "reason": reason},
+        {
+            "shop_id": shop.id,
+            "label": label,
+            "reason": reason,
+            "overridden_by": sender_id,
+        },
     )
     if not res.get("ok"):
         reply = f"Override nahi hua: {res.get('error', 'unknown error')}"
         await owner_import.send_owner(mcp, chat_id, reply)
         return {"ok": False, "reply": reply}
+    new_label = res.get("label")
     async with session_scope() as s:
         await log_audit(
             s,
             bid,
-            "score.overridden",
+            "score_override",
             actor_type="owner",
             actor_id=sender_id,
             entity_type="shop",
             entity_id=shop.id,
-            details={"label": res.get("label"), "reason": reason},
+            details={
+                "shop_id": shop.id,
+                "old_label": old_label,
+                "new_label": new_label,
+                "reason": reason,
+                "owner_telegram_id": sender_id,
+            },
         )
     reply = (
-        f"{shop.name}: label ab {res.get('label')} (override)\n"
+        f"{shop.name}: label ab {new_label} (override)\n"
         f"Reason: {reason}\nScore value same hai; reset ke liye /score_reset {shop.name}"
     )
     await owner_import.send_owner(mcp, chat_id, reply)
@@ -291,22 +322,35 @@ async def handle_score_reset(
     )
     if failed is not None:
         return failed
+    if shop.business_id != bid:
+        reply = "Yeh shop is business ki nahi hai."
+        await owner_import.send_owner(mcp, chat_id, reply)
+        return {"ok": False, "reply": reply}
+    old_label = shop.credibility_label
     res = await mcp.call("ledger", "score_reset", {"shop_id": shop.id})
     if not res.get("ok"):
         reply = f"Reset nahi hua: {res.get('error', 'unknown error')}"
         await owner_import.send_owner(mcp, chat_id, reply)
         return {"ok": False, "reply": reply}
+    new_label = res.get("label")
     async with session_scope() as s:
         await log_audit(
             s,
             bid,
-            "score.reset",
+            "score_reset",
             actor_type="owner",
             actor_id=sender_id,
             entity_type="shop",
             entity_id=shop.id,
+            details={
+                "shop_id": shop.id,
+                "old_label": old_label,
+                "new_label": new_label,
+                "reason": None,
+                "owner_telegram_id": sender_id,
+            },
         )
-    reply = f"{shop.name}: override hat gaya, label {res.get('label')}"
+    reply = f"{shop.name}: override hat gaya, label {new_label}"
     await owner_import.send_owner(mcp, chat_id, reply)
     return {"ok": True, "reply": reply, "overridden": False, **res}
 
