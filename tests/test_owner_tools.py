@@ -1,4 +1,6 @@
 import io
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -6,10 +8,11 @@ from openpyxl import load_workbook
 from sqlalchemy import func, select
 
 from app.channels.base import InboundMessage
+from app.core import owner_tools
 from app.core.owner_import import render_preview_card
 from app.core.owner_orchestrator import handle_owner_message
 from app.main import app
-from app.models import Import, Shop
+from app.models import Import, Shop, Transaction
 from app.models.db import session_scope
 
 FIX = Path(__file__).parent / "fixtures"
@@ -74,6 +77,64 @@ def test_preview_card_renders_transaction_id_warning():
         },
     )
     assert warning in card
+
+
+async def test_addshop_recompute_hook_only_with_transactions(db_env, monkeypatch):
+    calls: list[str] = []
+
+    async def fake_recompute(db, shop_id, **kwargs):
+        calls.append(shop_id)
+        return {}
+
+    monkeypatch.setattr(owner_tools, "recompute_shop_score", fake_recompute)
+    async with session_scope() as s:
+        shop = (
+            await s.execute(select(Shop).where(Shop.name == "Sharma Traders"))
+        ).scalar_one()
+        s.add(
+            Transaction(
+                business_id="biz_demo",
+                shop_id=shop.id,
+                transaction_date=date.today(),
+                amount=Decimal("1000"),
+                method="upi",
+                direction="credit",
+                source="import",
+                invoice_no="ADDSHOP-HOOK-1",
+            )
+        )
+        await s.flush()
+        shop_id = shop.id
+    with_tx = await handle_owner_message(
+        mcp=RecordingMCP(),
+        llm=NoLLM(),
+        inbound=InboundMessage(
+            channel="telegram_owner",
+            business_id="biz_demo",
+            chat_id="12345",
+            sender_id="12345",
+            role="owner",
+            text="/addshop Naya shop: Sharma Traders, 9876543210",
+        ),
+    )
+    assert with_tx["ok"] and with_tx["created"] is False
+    assert calls == [shop_id]
+
+    calls.clear()
+    without_tx = await handle_owner_message(
+        mcp=RecordingMCP(),
+        llm=NoLLM(),
+        inbound=InboundMessage(
+            channel="telegram_owner",
+            business_id="biz_demo",
+            chat_id="12345",
+            sender_id="12345",
+            role="owner",
+            text="/addshop Naya shop: Fresh Hook Shop",
+        ),
+    )
+    assert without_tx["ok"] and without_tx["created"] is True
+    assert calls == []
 
 
 async def test_owner_upload_preview_list_repreview_and_confirm(db_env, mcp_client):

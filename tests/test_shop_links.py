@@ -1,11 +1,13 @@
-from datetime import timedelta
+from datetime import date, timedelta
+from decimal import Decimal
 
 from sqlalchemy import select
 
 from app.channels.base import InboundMessage
+from app.core import owner_orchestrator
 from app.core.customer_handler import handle_customer_message
 from app.core.owner_orchestrator import handle_owner_message
-from app.models import Shop, ShopLinkToken
+from app.models import Shop, ShopLinkToken, Transaction
 from app.models.base import utcnow
 from app.models.db import session_scope
 from app.services.shop_links import (
@@ -231,6 +233,77 @@ async def test_owner_link_command_and_tool(db_env, mcp_client):
         tool = await mcp.call("ledger", "get_shop_link", {"shop_id": shop.id})
         assert tool["ok"] and tool["url"].startswith("https://t.me/")
         assert tool["expires_at"]
+
+
+class LinkMCP(RecordingMCP):
+    async def call(self, server, tool, args):
+        self.calls.append((server, tool, args or {}))
+        if tool == "get_shop_link":
+            return {
+                "ok": True,
+                "url": "https://t.me/wrang_customer_bot?start=link_test",
+                "expires_at": "2099-01-01T00:00:00",
+            }
+        return {"ok": True}
+
+
+async def test_link_recompute_hook_only_with_transactions(db_env, monkeypatch):
+    calls: list[str] = []
+
+    async def fake_recompute(db, shop_id, **kwargs):
+        calls.append(shop_id)
+        return {}
+
+    monkeypatch.setattr(owner_orchestrator, "recompute_shop_score", fake_recompute)
+    async with session_scope() as s:
+        shop = (
+            await s.execute(select(Shop).where(Shop.name == "Sharma Traders"))
+        ).scalar_one()
+        for idx in range(5):
+            s.add(
+                Transaction(
+                    business_id="biz_demo",
+                    shop_id=shop.id,
+                    transaction_date=date.today(),
+                    amount=Decimal("1000"),
+                    method="upi",
+                    direction="credit",
+                    source="import",
+                    invoice_no=f"LINK-HOOK-{idx}",
+                )
+            )
+        await s.flush()
+        shop_id = shop.id
+    linked = await handle_owner_message(
+        mcp=LinkMCP(),
+        llm=NoLLM(),
+        inbound=InboundMessage(
+            channel="telegram_owner",
+            business_id="biz_demo",
+            chat_id="12345",
+            sender_id="12345",
+            role="owner",
+            text="/link Sharma Traders",
+        ),
+    )
+    assert linked["ok"] is True
+    assert calls == [shop_id]
+
+    calls.clear()
+    without_tx = await handle_owner_message(
+        mcp=LinkMCP(),
+        llm=NoLLM(),
+        inbound=InboundMessage(
+            channel="telegram_owner",
+            business_id="biz_demo",
+            chat_id="12345",
+            sender_id="12345",
+            role="owner",
+            text="/link Yadav General Store",
+        ),
+    )
+    assert without_tx["ok"] is True
+    assert calls == []
 
 
 async def test_customer_bot_rejects_upload_with_polite_message(db_env):
