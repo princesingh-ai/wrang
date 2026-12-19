@@ -5,7 +5,15 @@ from sqlalchemy import func, select
 
 from app.api.webhooks_razorpay import process_event
 from app.main import app
-from app.models import AuditLog, Invoice, Payment, PaymentLink, ProcessedWebhookEvent
+from app.models import (
+    AuditLog,
+    Invoice,
+    Payment,
+    PaymentLink,
+    ProcessedWebhookEvent,
+    Shop,
+    Transaction,
+)
 from app.models.db import session_scope
 from app.services.webhook_verify import sign_webhook_body, verify_webhook_signature
 
@@ -57,6 +65,48 @@ async def test_captured_exact_settles_and_is_idempotent(first_open_invoice):
         ).scalar_one()
     assert count == 1
     assert status == "paid"
+
+
+async def test_captured_payment_records_transaction_and_recomputes_score(
+    first_open_invoice,
+):
+    inv = first_open_invoice
+    notes = {
+        "business_id": "biz_demo",
+        "shop_id": inv["shop_id"],
+        "invoice_ids": json.dumps([inv["id"]]),
+    }
+    event = _captured("evt_score", "pay_score", inv["amount_paise"], notes)
+    res = await process_event(event)
+    assert res["ok"] and res["status"] == "settled"
+    async with session_scope() as s:
+        tx = (
+            await s.execute(
+                select(Transaction).where(Transaction.external_id == "pay_score")
+            )
+        ).scalar_one()
+        shop = await s.get(Shop, inv["shop_id"])
+        assert tx.source == "razorpay_webhook"
+        assert tx.direction == "credit"
+        assert tx.invoice_no == inv["invoice_no"]
+        assert float(tx.amount) == inv["amount_paise"] / 100
+        assert shop.total_transactions == 1
+        assert shop.score_computed_at is not None
+        assert shop.credit_score is None
+        assert shop.credibility_label == "New"
+    duplicate = await process_event(
+        _captured("evt_score_2", "pay_score", inv["amount_paise"], notes)
+    )
+    assert duplicate.get("idempotent") is True
+    async with session_scope() as s:
+        count = (
+            await s.execute(
+                select(func.count())
+                .select_from(Transaction)
+                .where(Transaction.external_id == "pay_score")
+            )
+        ).scalar_one()
+        assert count == 1
 
 
 async def test_partial_creates_balance_link_and_overpay_credits(first_open_invoice):

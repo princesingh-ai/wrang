@@ -129,11 +129,14 @@ async def _shop_score_payload(s, shop: Shop) -> dict | None:
             .where(Transaction.shop_id == shop.id, Transaction.direction == "credit")
         )
     ).scalar_one()
-    if tx_count == 0 and shop.score_computed_at is None:
+    has_legacy_override = bool(shop.score_override_label)
+    if tx_count == 0 and shop.score_computed_at is None and not has_legacy_override:
         return None
-    if shop.score_computed_at is None:
+    if shop.score_computed_at is None and not has_legacy_override:
         await recompute_shop_score(s, shop.id)
         await s.refresh(shop)
+    if tx_count == 0 and shop.score_computed_at is None:
+        return None
     recent = list(
         (
             await s.execute(
@@ -197,7 +200,10 @@ async def get_shop_score(shop_id: str) -> dict:
                 score_payload = stored
             else:
                 score_payload = await compute_shop_score(s, shop)
-                score_payload["overridden"] = False
+                score_payload["overridden"] = bool(shop.score_override_label)
+                score_payload["override_reason"] = shop.score_override_reason
+                if shop.score_override_label:
+                    score_payload["label"] = shop.score_override_label
                 score_payload["last_transactions"] = []
                 score_payload["transaction_count"] = 0
             await audit(

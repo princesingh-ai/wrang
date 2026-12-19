@@ -73,6 +73,41 @@ async def refresh_shop_transaction_stats(
     return tx_rows
 
 
+def compute_on_time_stats(
+    invoices: list[Any], earliest_by_invoice: dict[str, date], today: date | None = None
+) -> dict[str, Any]:
+    """On-time share, average lateness and consistency for paid invoices."""
+    today = today or date.today()
+    lates: list[int] = []
+    on_time_count = 0
+    for inv in invoices:
+        due = inv.due_date
+        if due is None:
+            created = inv.created_at.date() if inv.created_at else today
+            due = created + timedelta(days=7)
+        paid_date = earliest_by_invoice.get(str(inv.invoice_no).strip().lower())
+        if paid_date is None:
+            continue
+        days_late = max(0, (paid_date - due).days)
+        lates.append(days_late)
+        if paid_date <= due:
+            on_time_count += 1
+    if not lates:
+        return {
+            "on_time_pct": 0.0,
+            "avg_days_late": 0.0,
+            "payment_consistency": 0.0,
+        }
+    on_time_pct = on_time_count / len(lates)
+    avg_days_late = sum(lates) / len(lates)
+    consistency = 1.0 - (pstdev(lates) / max(avg_days_late, 1.0))
+    return {
+        "on_time_pct": on_time_pct,
+        "avg_days_late": avg_days_late,
+        "payment_consistency": _clamp(consistency, 0.0, 1.0),
+    }
+
+
 async def recompute_shop_score(
     db: AsyncSession, shop_id: str, *, today: date | None = None
 ) -> ShopScore:
@@ -165,32 +200,10 @@ async def recompute_shop_score(
         reverse=True,
     )[:SCORE_WINDOW]
 
-    lates: list[int] = []
-    on_time_count = 0
-    for inv in paid_invoices:
-        due = inv.due_date
-        if due is None:
-            created = inv.created_at.date() if inv.created_at else today
-            due = created + timedelta(days=7)
-        paid_date = earliest_by_invoice.get(inv.invoice_no.strip().lower())
-        if paid_date is None:
-            continue
-        days_late = max(0, (paid_date - due).days)
-        lates.append(days_late)
-        if paid_date <= due:
-            on_time_count += 1
-
-    if lates:
-        on_time_pct = on_time_count / len(lates)
-        avg_days_late = sum(lates) / len(lates)
-        consistency = 1.0 - (
-            pstdev(lates) / max(avg_days_late, 1.0)
-        )
-        consistency = _clamp(consistency, 0.0, 1.0)
-    else:
-        on_time_pct = 0.0
-        avg_days_late = 0.0
-        consistency = 0.0
+    on_time_stats = compute_on_time_stats(paid_invoices, earliest_by_invoice, today)
+    on_time_pct = on_time_stats["on_time_pct"]
+    avg_days_late = on_time_stats["avg_days_late"]
+    consistency = on_time_stats["payment_consistency"]
 
     weighted = {
         "on_time": round(35 * on_time_pct, 2),
