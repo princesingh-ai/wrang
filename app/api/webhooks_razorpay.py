@@ -255,7 +255,7 @@ async def _process_captured(event_id: str, payment_id: str, parsed: dict, settin
             async with s.begin_nested():
                 await _record_payment_transaction(s, payment, bid, shop_id)
         except Exception:  # noqa: BLE001
-            logger.exception("credit score update failed for payment %s", payment_id)
+            logger.exception("payment transaction record failed for payment %s", payment_id)
         await log_audit(
             s,
             bid,
@@ -314,7 +314,16 @@ async def _record_payment_transaction(
             )
         )
         await s.flush()
-    await recompute_shop_score(s, tx_shop_id)
+    try:
+        async with s.begin_nested():
+            await recompute_shop_score(s, tx_shop_id)
+    except Exception as exc:  # noqa: BLE001
+        log_event(
+            "score_recompute_failed",
+            business_id=bid,
+            shop_id=tx_shop_id,
+            error_class=type(exc).__name__,
+        )
 
 
 async def _allocate_payment(s, payment: Payment, bid: str) -> dict:

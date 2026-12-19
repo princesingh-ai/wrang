@@ -1,8 +1,10 @@
 import json
+import logging
 
 import httpx
 from sqlalchemy import func, select
 
+from app.api import webhooks_razorpay
 from app.api.webhooks_razorpay import process_event
 from app.main import app
 from app.models import (
@@ -289,6 +291,67 @@ async def test_route_duplicate_x_razorpay_event_id_is_noop(first_open_invoice):
     assert processed == 1
     assert payments == 1
     assert captured_logs == 1
+
+
+async def test_score_recompute_failure_does_not_fail_webhook(
+    first_open_invoice, monkeypatch, caplog
+):
+    async def boom(*args, **kwargs):
+        raise RuntimeError("score boom")
+
+    monkeypatch.setattr(webhooks_razorpay, "recompute_shop_score", boom)
+    inv = first_open_invoice
+    notes = {
+        "business_id": "biz_demo",
+        "shop_id": inv["shop_id"],
+        "invoice_ids": json.dumps([inv["id"]]),
+    }
+    event = _captured(
+        "evt_score_fail", "pay_score_fail", inv["amount_paise"], notes
+    )
+    raw = json.dumps(event).encode("utf-8")
+    with caplog.at_level(logging.INFO, logger="wrang.events"):
+        res = await _post_webhook(
+            raw,
+            sign_webhook_body(raw, "whsec_test"),
+            header_event_id="hdr_score_fail",
+        )
+    assert res.status_code == 200
+    events = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "score_recompute_failed"
+    ]
+    assert events
+    fields = events[0].event_data["fields"]
+    assert fields["business_id"] == "biz_demo"
+    assert fields["shop_id"] == inv["shop_id"]
+    assert fields["error_class"] == "RuntimeError"
+    async with session_scope() as s:
+        inv_status = (
+            await s.execute(select(Invoice.status).where(Invoice.id == inv["id"]))
+        ).scalar_one()
+        payment = (
+            await s.execute(
+                select(Payment).where(Payment.razorpay_payment_id == "pay_score_fail")
+            )
+        ).scalar_one()
+        audit = (
+            await s.execute(
+                select(AuditLog).where(
+                    AuditLog.action == "payment.captured",
+                    AuditLog.entity_id == payment.id,
+                )
+            )
+        ).first()
+        tx = (
+            await s.execute(
+                select(Transaction).where(Transaction.external_id == "pay_score_fail")
+            )
+        ).scalar_one_or_none()
+    assert inv_status == "paid"
+    assert audit is not None
+    assert tx is not None
 
 
 async def test_payment_failed_does_not_settle(first_open_invoice):
