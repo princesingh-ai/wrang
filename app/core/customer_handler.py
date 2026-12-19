@@ -206,6 +206,24 @@ async def handle_customer_message(
     chat_id = str(inbound.chat_id)
     text = (inbound.text or "").strip()
 
+    if inbound.attachments:
+        reply_text = "Yeh customer bot hai. Ledger file owner ko owner bot par bhejein."
+        await mcp.call(
+            "messaging",
+            "send_outbound",
+            {"chat_id": chat_id, "kind": "text", "text": reply_text},
+        )
+        async with session_scope() as s:
+            await log_audit(
+                s,
+                bid,
+                "customer.upload_rejected",
+                actor_type="unknown",
+                actor_id=chat_id,
+                details={"attachments": len(inbound.attachments)},
+            )
+        return {"ok": False, "error": "uploads not supported on customer bot", "reply": reply_text}
+
     async with session_scope() as s:
         try:
             numeric = int(str(inbound.sender_id or inbound.chat_id))

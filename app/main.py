@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import func, or_, select, text
 
+from app.api.imports_api import router as imports_router
 from app.api.webhooks_razorpay import router as razorpay_router
 from app.api.webhooks_telegram import router as telegram_router
 from app.config import get_settings
@@ -20,6 +21,7 @@ from app.obs.logging import log_event, setup_logging
 from app.obs.metrics import PENDING_CAMPAIGNS, UNVERIFIED_CLAIMS
 from app.obs.sentry import init_sentry
 from app.obs.state import sarvam_state
+from app.services.import_storage import cleanup_old_imports
 
 setup_logging()
 settings = get_settings()
@@ -28,6 +30,12 @@ init_sentry(settings)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        removed = cleanup_old_imports(settings)
+        if removed:
+            log_event("imports_cleanup", removed=removed)
+    except Exception as exc:  # noqa: BLE001
+        log_event("imports_cleanup_failed", error=_short_error(exc))
     async with MCPClient(settings.business_id) as mcp:
         scheduler = create_scheduler(mcp, settings)
         scheduler.start()
@@ -42,6 +50,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Wrang", version="0.1.0", lifespan=lifespan)
 app.include_router(telegram_router)
 app.include_router(razorpay_router)
+app.include_router(imports_router)
 
 
 def _short_error(exc: Exception) -> str:

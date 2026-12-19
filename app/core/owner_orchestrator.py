@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.channels.base import InboundMessage, action_button
 from app.config import get_settings
+from app.core import owner_import
 from app.core.approval_gate import pending_campaigns, record_approval
 from app.core.audit import log_audit
 from app.core.router import owner_for_telegram
@@ -134,6 +135,15 @@ async def handle_owner_message(
         )
         business_name = business.name if business else settings.business_name
 
+    if inbound.attachments:
+        return await owner_import.handle_owner_document(
+            mcp=mcp,
+            bid=bid,
+            chat_id=chat_id,
+            sender_id=sender_id,
+            inbound=inbound,
+        )
+
     action = _parse_action(inbound.action or "")
     if action is not None:
         return await _handle_action(
@@ -147,6 +157,17 @@ async def handle_owner_message(
         )
 
     normalized = text.lower().strip(" .!")
+    if normalized in owner_import.TYPE_CHOICES:
+        pending = await owner_import.latest_awaiting_type(bid)
+        if pending is not None:
+            return await owner_import.handle_type_choice(
+                mcp=mcp,
+                bid=bid,
+                chat_id=chat_id,
+                sender_id=sender_id,
+                pending=pending,
+                import_type=owner_import.TYPE_CHOICES[normalized],
+            )
     if normalized in APPROVE_WORDS:
         return await _typed_approve(mcp=mcp, bid=bid, chat_id=chat_id, sender_id=sender_id)
     if normalized in REJECT_WORDS:
@@ -278,6 +299,15 @@ async def _handle_action(
     entity_id: str,
     business_name: str,
 ) -> dict:
+    if action in ("import_confirm", "import_cancel", "import_errors_csv"):
+        return await owner_import.handle_import_action(
+            mcp=mcp,
+            bid=bid,
+            chat_id=chat_id,
+            sender_id=sender_id,
+            action=action,
+            import_id=entity_id,
+        )
     if action == "approve":
         return await _approve_and_send(
             mcp, bid, chat_id, sender_id, entity_id, via="button"
