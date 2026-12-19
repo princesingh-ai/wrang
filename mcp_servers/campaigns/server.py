@@ -10,10 +10,19 @@ from sqlalchemy import select
 from app.core.approval_gate import check_sendable, expires_at_for, pending_campaigns
 from app.llm.campaign_drafter import draft_with_p4
 from app.llm.sarvam import SarvamClient
-from app.models import Campaign, CampaignTarget, Interaction, Payment, PaymentLink, Shop
+from app.models import (
+    Campaign,
+    CampaignTarget,
+    Interaction,
+    Payment,
+    PaymentLink,
+    Shop,
+    Transaction,
+)
 from app.models.base import utcnow
 from app.models.db import session_scope
 from app.obs.logging import log_event
+from app.services.credit_score import label_for_score, recompute_shop_score
 from app.services.razorpay_client import RazorpayClient
 from mcp_servers.common.db import audit
 from mcp_servers.common.dispatch import deliver
@@ -28,7 +37,30 @@ from mcp_servers.common.scope import business_id
 
 mcp = MCPServer("wrang-campaigns")
 
-LABEL_RANK = {"Reliable": 0, "Okay": 1, "Risky": 2, "new": 3}
+LABEL_RANK = {"Reliable": 0, "Okay": 1, "Risky": 2, "new": 3, "New": 3}
+
+
+async def _shop_score_for_campaign(s, shop: Shop) -> dict:
+    has_tx = (
+        await s.execute(
+            select(Transaction.id)
+            .where(Transaction.shop_id == shop.id, Transaction.direction == "credit")
+            .limit(1)
+        )
+    ).first() is not None
+    if not has_tx and shop.score_computed_at is None:
+        return await compute_shop_score(s, shop)
+    if shop.score_computed_at is None:
+        await recompute_shop_score(s, shop.id)
+        await s.refresh(shop)
+    components = dict(shop.shop_score_components_json or {})
+    label = shop.credibility_label or label_for_score(shop.credit_score)
+    return {
+        "score": shop.credit_score,
+        "label": label,
+        "components": components,
+        "transaction_count": shop.total_transactions or 0,
+    }
 
 
 def _discount_paise(amount_paise: int, pct: float) -> int:
@@ -55,7 +87,7 @@ async def plan_collection_campaign(target_amount: float, segment: str | None = N
                 out = outs.get(shop.id, 0)
                 if out <= 0 or shop.collection_paused:
                     continue
-                score = await compute_shop_score(s, shop)
+                score = await _shop_score_for_campaign(s, shop)
                 label = score["label"]
                 if seg and seg != "all":
                     normalized = label.lower().replace(" ", "_")
@@ -65,7 +97,7 @@ async def plan_collection_campaign(target_amount: float, segment: str | None = N
             candidates.sort(
                 key=lambda row: (
                     LABEL_RANK.get(row[2]["label"], 9),
-                    -(row[2]["score"] * row[1]),
+                    -((row[2]["score"] or 0) * row[1]),
                 )
             )
             remaining = target_paise
@@ -74,6 +106,9 @@ async def plan_collection_campaign(target_amount: float, segment: str | None = N
             for shop, out, score in candidates:
                 ask = min(out, remaining) if remaining > 0 else 0
                 remaining -= ask
+                over_limit = bool(
+                    shop.credit_limit and out > to_paise(shop.credit_limit)
+                )
                 result.append(
                     {
                         "shop_id": shop.id,
@@ -81,6 +116,8 @@ async def plan_collection_campaign(target_amount: float, segment: str | None = N
                         "outstanding": to_rupees(out),
                         "score": score["score"],
                         "label": score["label"],
+                        "credit_limit": shop.credit_limit,
+                        "risk_flag": "over_limit" if over_limit else None,
                         "suggested_ask": to_rupees(ask),
                     }
                 )
@@ -144,6 +181,9 @@ async def draft_campaign(shop_ids: list[str], terms: dict) -> dict:
                 if original <= 0:
                     return err(f"shop {shop.name} has no outstanding")
                 shop_data.append((shop, inv_rows, original))
+            score_by_shop = {
+                shop.id: await _shop_score_for_campaign(s, shop) for shop, _, _ in shop_data
+            }
             biz_name = await _business_name(s, bid)
             now = utcnow()
             campaign = Campaign(
@@ -245,6 +285,10 @@ async def draft_campaign(shop_ids: list[str], terms: dict) -> dict:
                 drafts.append(
                     {
                         "shop_id": sid,
+                        "name": shop.name,
+                        "label": score_by_shop[sid]["label"],
+                        "credibility_label": score_by_shop[sid]["label"],
+                        "score": score_by_shop[sid]["score"],
                         "message": message,
                         "math": {
                             "original": to_rupees(original),
