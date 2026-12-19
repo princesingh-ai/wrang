@@ -13,3 +13,6 @@ wheels/
 .env
 .env.*
 !.env.example
+
+# Uploaded ledger files and runtime data
+data/
