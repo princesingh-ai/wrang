@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Import, ImportRow, Invoice, Shop, Transaction
 from app.models.base import utcnow
+from app.services.credit_score import recompute_shop_score
 
 IMPORT_TYPES = ("master", "invoices", "transactions", "orders", "full")
 
@@ -950,33 +951,6 @@ async def record_failed_import(
     return imp
 
 
-async def refresh_shop_transaction_stats(session: AsyncSession, shop: Shop) -> None:
-    """Recompute shop aggregates from all credit transactions."""
-    tx_rows = list(
-        (
-            await session.execute(
-                select(Transaction)
-                .where(Transaction.shop_id == shop.id, Transaction.direction == "credit")
-                .order_by(Transaction.transaction_date.desc(), Transaction.created_at.desc())
-            )
-        )
-        .scalars()
-        .all()
-    )
-    shop.total_transactions = len(tx_rows)
-    shop.total_paid_amount = sum(
-        (Decimal(str(tx.amount or 0)) for tx in tx_rows), Decimal("0")
-    )
-    latest = next((tx for tx in tx_rows if tx.transaction_date is not None), None)
-    if latest is not None:
-        shop.last_transaction_date = latest.transaction_date
-        shop.last_transaction_mode = latest.method or latest.mode
-    else:
-        shop.last_transaction_date = None
-        shop.last_transaction_mode = None
-    await session.flush()
-
-
 async def commit_import(session: AsyncSession, business_id: str, import_id: str) -> dict:
     imp = (
         await session.execute(
@@ -1191,10 +1165,21 @@ async def commit_import(session: AsyncSession, business_id: str, import_id: str)
         row.entity_id = inv.id
         row.status = "committed"
 
-    for shop_id in transaction_shop_ids:
-        shop = await session.get(Shop, shop_id)
-        if shop is not None:
-            await refresh_shop_transaction_stats(session, shop)
+    score_counts = {"Reliable": 0, "Okay": 0, "Risky": 0, "New": 0}
+    for shop_id in sorted(transaction_shop_ids):
+        score = await recompute_shop_score(session, shop_id)
+        label = str(score.get("label") or "New")
+        score_counts[label if label in score_counts else "New"] += 1
+    scores_updated = sum(score_counts.values())
+    scores_summary = None
+    if scores_updated:
+        parts = [
+            f"{score_counts[name]} {name}"
+            for name in ("Reliable", "Okay", "Risky")
+        ]
+        if score_counts["New"]:
+            parts.append(f"{score_counts['New']} New")
+        scores_summary = f"Scores updated for {scores_updated} shops: " + ", ".join(parts)
     result = {
         "imported_shops": imported_shops,
         "imported_invoices": imported_invoices,
@@ -1202,6 +1187,8 @@ async def commit_import(session: AsyncSession, business_id: str, import_id: str)
         "updated_shops": len(updated_shop_ids),
         "skipped_rows": skipped_rows,
         "errors": errors,
+        "scores_updated": scores_updated,
+        "scores_summary": scores_summary,
     }
     imp.status = "committed"
     imp.committed_at = utcnow()
