@@ -32,6 +32,8 @@ ALLOWED_TOOLS: dict[str, set[str]] = {
         "get_shop_score",
         "get_business_summary",
         "get_shop_link",
+        "score_override",
+        "score_reset",
     },
     "campaigns": {
         "plan_collection_campaign",
