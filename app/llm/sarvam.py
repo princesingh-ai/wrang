@@ -12,6 +12,7 @@ from app.obs.logging import log_event
 from app.obs.metrics import record_llm_call
 from app.obs.sentry import set_scope_tags
 from app.obs.state import set_sarvam_state
+from app.obs.timing import add_llm_ms
 
 
 class SarvamError(RuntimeError):
@@ -66,6 +67,8 @@ class SarvamClient:
                 attempts=attempts,
             )
         except Exception as exc:
+            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            add_llm_ms(duration_ms)
             set_sarvam_state("unreachable")
             record_llm_call(prompt_version, False)
             log_event(
@@ -73,11 +76,13 @@ class SarvamClient:
                 prompt_version=prompt_version,
                 model=self.settings.sarvam_model,
                 business_id=self.settings.business_id,
-                duration_ms=round((time.perf_counter() - started) * 1000, 2),
+                duration_ms=duration_ms,
                 success=False,
                 error_class=type(exc).__name__,
             )
             raise
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        add_llm_ms(duration_ms)
         set_sarvam_state("ok")
         record_llm_call(prompt_version, True)
         log_event(
@@ -85,7 +90,7 @@ class SarvamClient:
             prompt_version=prompt_version,
             model=self.settings.sarvam_model,
             business_id=self.settings.business_id,
-            duration_ms=round((time.perf_counter() - started) * 1000, 2),
+            duration_ms=duration_ms,
             success=True,
         )
         return content
@@ -100,12 +105,15 @@ class SarvamClient:
     ) -> str:
         if not self.settings.sarvam_api_key:
             raise SarvamError("SARVAM_API_KEY is not configured")
-        payload = {
+        payload: dict = {
             "model": self.settings.sarvam_model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        reasoning = (getattr(self.settings, "sarvam_reasoning_effort", "") or "").strip()
+        if reasoning:
+            payload["reasoning_effort"] = reasoning
         url = self.settings.sarvam_base_url.rstrip("/") + "/v1/chat/completions"
         headers = {"Authorization": f"Bearer {self.settings.sarvam_api_key}"}
         last_error: Exception | None = None

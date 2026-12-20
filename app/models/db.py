@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -10,13 +11,26 @@ from sqlalchemy.ext.asyncio import (
 
 from app.config import get_settings
 from app.models.base import Base
+from app.obs.timing import begin_db_query, end_db_query
 
 _engine: AsyncEngine | None = None
 _maker: async_sessionmaker[AsyncSession] | None = None
 
 
 def make_engine(url: str) -> AsyncEngine:
-    return create_async_engine(url, future=True, pool_pre_ping=url.startswith("postgresql"))
+    engine = create_async_engine(
+        url, future=True, pool_pre_ping=url.startswith("postgresql")
+    )
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def _before_cursor(*_args: object) -> None:
+        begin_db_query()
+
+    @event.listens_for(engine.sync_engine, "after_cursor_execute")
+    def _after_cursor(*_args: object) -> None:
+        end_db_query()
+
+    return engine
 
 
 def get_engine(url: str | None = None) -> AsyncEngine:

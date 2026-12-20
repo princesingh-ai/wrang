@@ -14,6 +14,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from app.config import get_settings
 from app.obs.logging import log_event
 from app.obs.metrics import record_tool_call
+from app.obs.timing import add_mcp_ms
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -110,6 +111,19 @@ class MCPClient:
         self._stack = None
         self._sessions.clear()
 
+    async def warm(self) -> None:
+        """Open stdio sessions in the owner task so they can be closed from it."""
+        for server in SERVERS:
+            try:
+                await self._session(server)
+            except Exception as exc:  # noqa: BLE001
+                log_event(
+                    "mcp_warm_failed",
+                    server=server,
+                    business_id=self.business_id,
+                    error_class=type(exc).__name__,
+                )
+
     async def _session(self, server: str) -> ClientSession:
         if server in self._sessions:
             return self._sessions[server]
@@ -171,6 +185,8 @@ class MCPClient:
             except Exception as exc:  # noqa: BLE001
                 error_class = type(exc).__name__
                 result = {"ok": False, "error": f"tool call failed: {exc}"}
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        add_mcp_ms(duration_ms)
         record_tool_call(tool, bool(result.get("ok")))
         log_event(
             "mcp_tool_call",
@@ -178,7 +194,7 @@ class MCPClient:
             business_id=self.business_id,
             shop_id=args.get("shop_id"),
             campaign_id=args.get("campaign_id"),
-            duration_ms=round((time.perf_counter() - started) * 1000, 2),
+            duration_ms=duration_ms,
             success=bool(result.get("ok")),
             error_class=error_class,
         )

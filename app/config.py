@@ -30,13 +30,14 @@ class Settings(BaseSettings):
     sarvam_api_key: str = ""
     sarvam_model: str = "sarvam-105b"
     sarvam_base_url: str = "https://api.sarvam.ai"
+    sarvam_reasoning_effort: str = ""
 
     telegram_owner_bot_token: str = ""
     telegram_customer_bot_token: str = ""
     telegram_webhook_secret: str = "dev-webhook-secret"
     owner_telegram_ids: Annotated[list[int], NoDecode] = []
     customer_bot_username: str = ""
-    telegram_debounce_seconds: float = 0.8
+    telegram_debounce_seconds: float = 0.4
     import_max_mb: int = 10
     import_token_ttl_days: int = 7
     import_dir: str = "./data/imports"

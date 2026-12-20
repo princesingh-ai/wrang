@@ -54,7 +54,7 @@ async def _classify(llm: Any, text: str) -> tuple[dict, list[dict]]:
     parsed = None
     for attempt in range(2):
         raw = await llm.complete(
-            messages, temperature=0.2, prompt_version=P2_PROMPT_VERSION
+            messages, temperature=0.2, max_tokens=384, prompt_version=P2_PROMPT_VERSION
         )
         parsed = parse_json(raw)
         meta.append(
@@ -106,7 +106,7 @@ async def _draft(
     }
     try:
         raw = await llm.complete(
-            messages, temperature=0.5, prompt_version=P3_PROMPT_VERSION
+            messages, temperature=0.5, max_tokens=512, prompt_version=P3_PROMPT_VERSION
         )
     except Exception as exc:  # noqa: BLE001
         meta.append(

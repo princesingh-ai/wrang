@@ -122,7 +122,7 @@ async def draft_with_p4(
     }
     try:
         raw = await llm.complete(
-            messages, temperature=0.5, prompt_version=P4_PROMPT_VERSION
+            messages, temperature=0.5, max_tokens=768, prompt_version=P4_PROMPT_VERSION
         )
     except Exception as exc:  # noqa: BLE001
         meta["error"] = str(exc)
