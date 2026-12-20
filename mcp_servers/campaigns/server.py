@@ -397,17 +397,40 @@ async def send_campaign(campaign_id: str) -> dict:
             }
             sent = 0
             failed = 0
+            sent_shops: list[str] = []
+            failed_shops: list[dict] = []
             for t in targets:
                 shop = shops.get(t.shop_id)
-                if shop is None or shop.telegram_chat_id is None:
+                if shop is None:
                     failed += 1
+                    failed_shops.append(
+                        {"shop_id": t.shop_id, "name": None, "reason": "shop_not_found"}
+                    )
+                    continue
+                if shop.telegram_chat_id is None:
+                    failed += 1
+                    failed_shops.append(
+                        {
+                            "shop_id": shop.id,
+                            "name": shop.name,
+                            "reason": "telegram_not_linked",
+                        }
+                    )
                     continue
                 res = await deliver("telegram_customer", shop.telegram_chat_id, t.message)
                 if res.get("ok"):
                     t.status = "sent"
                     sent += 1
+                    sent_shops.append(shop.name)
                 else:
                     failed += 1
+                    failed_shops.append(
+                        {
+                            "shop_id": shop.id,
+                            "name": shop.name,
+                            "reason": "delivery_failed",
+                        }
+                    )
             campaign.status = "sent"
             campaign.sent_at = now
             await audit(
@@ -425,7 +448,12 @@ async def send_campaign(campaign_id: str) -> dict:
                 sent_count=sent,
                 failed_count=failed,
             )
-            return ok(sent_count=sent, failed=failed)
+            return ok(
+                sent_count=sent,
+                failed=failed,
+                sent_shops=sent_shops,
+                failed_shops=failed_shops,
+            )
     except Exception as exc:  # noqa: BLE001
         return err(f"send_campaign failed: {exc}")
 

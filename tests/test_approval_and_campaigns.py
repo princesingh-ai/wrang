@@ -3,7 +3,7 @@ from datetime import timedelta
 from sqlalchemy import select
 
 from app.core.approval_gate import record_approval
-from app.models import Campaign, CampaignTarget
+from app.models import Campaign, CampaignTarget, Shop
 from app.models.base import utcnow
 from app.models.db import session_scope
 
@@ -102,3 +102,40 @@ async def test_pending_campaigns_and_send_validation(mcp_client):
             "error": "campaign_id not found or not pending approval. "
             "Call get_pending_campaigns.",
         }
+
+
+async def test_send_campaign_reports_sent_and_failed_shops(mcp_client):
+    async with session_scope() as s:
+        shops = {
+            sh.name: sh
+            for sh in (
+                await s.execute(
+                    select(Shop).where(Shop.name.in_(["Sharma Traders", "Gupta Electricals"]))
+                )
+            )
+            .scalars()
+            .all()
+        }
+        sharma = shops["Sharma Traders"]
+        gupta = shops["Gupta Electricals"]
+        gupta.telegram_chat_id = None
+        sharma_id, gupta_id = sharma.id, gupta.id
+
+    async with mcp_client() as mcp:
+        draft = await mcp.call(
+            "campaigns",
+            "draft_campaign",
+            {"shop_ids": [sharma_id, gupta_id], "terms": {"type": "plain"}},
+        )
+        assert draft["ok"], draft
+        cid = draft["campaign_id"]
+        async with session_scope() as s:
+            res = await record_approval(s, "biz_demo", cid, "12345")
+        assert res["ok"]
+        sent = await mcp.call("campaigns", "send_campaign", {"campaign_id": cid})
+    assert sent["ok"], sent
+    assert sent["sent_count"] == 1 and sent["failed"] == 1
+    assert sent["sent_shops"] == ["Sharma Traders"]
+    assert sent["failed_shops"] == [
+        {"shop_id": gupta_id, "name": "Gupta Electricals", "reason": "telegram_not_linked"}
+    ]

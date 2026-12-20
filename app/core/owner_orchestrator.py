@@ -321,6 +321,25 @@ async def _approve_and_send(
             f"Campaign approve ho gaya. Sent: {send_res.get('sent_count')}, "
             f"failed: {send_res.get('failed')}."
         )
+        failed_shops = send_res.get("failed_shops") or []
+        unlinked = [
+            str(item.get("name") or item.get("shop_id"))
+            for item in failed_shops
+            if item.get("reason") == "telegram_not_linked"
+        ]
+        if unlinked:
+            links = ", ".join(f"/link {name}" for name in unlinked)
+            reply += (
+                f"\nLinked nahi hain: {', '.join(unlinked)}. "
+                f"Pehle link karein: {links}"
+            )
+        other_failed = [
+            str(item.get("name") or item.get("shop_id"))
+            for item in failed_shops
+            if item.get("reason") != "telegram_not_linked"
+        ]
+        if other_failed:
+            reply += f"\nSend fail hue: {', '.join(other_failed)}."
     else:
         reply = f"Approve ho gaya lekin send fail hua: {send_res.get('error')}"
     async with session_scope() as s:

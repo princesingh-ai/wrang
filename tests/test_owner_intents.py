@@ -1,7 +1,12 @@
+from datetime import timedelta
+
 from app.channels.base import InboundMessage
 from app.core.intents import guard_owner_tool_call, is_greeting
-from app.core.owner_orchestrator import handle_owner_message
+from app.core.owner_orchestrator import _approve_and_send, handle_owner_message
 from app.llm.orchestrator_loop import run_owner_loop
+from app.models import Campaign
+from app.models.base import utcnow
+from app.models.db import session_scope
 
 
 class RecordingMCP:
@@ -105,3 +110,47 @@ async def test_owner_greeting_returns_short_reply_without_tools(db_env):
     assert res["fallback_used"] is False
     assert "Namaste" in res["reply"] and len(res["reply"]) < 120
     assert [tool for _, tool, _ in mcp.calls] == ["send_outbound"]
+
+
+async def test_approve_and_send_partial_reply_guides_linking(db_env):
+    async with session_scope() as s:
+        campaign = Campaign(
+            business_id="biz_demo",
+            agent="collections",
+            status="pending_approval",
+            target_amount_paise=42000,
+            expires_at=utcnow() + timedelta(minutes=60),
+        )
+        s.add(campaign)
+        await s.flush()
+        cid = campaign.id
+
+    class PartialMCP(RecordingMCP):
+        async def call(self, server, tool, args):
+            self.calls.append((server, tool, args or {}))
+            if server == "campaigns" and tool == "send_campaign":
+                return {
+                    "ok": True,
+                    "sent_count": 1,
+                    "failed": 1,
+                    "sent_shops": ["Sharma Traders"],
+                    "failed_shops": [
+                        {
+                            "shop_id": "sh_2",
+                            "name": "Gupta Electricals",
+                            "reason": "telegram_not_linked",
+                        }
+                    ],
+                }
+            return {"ok": True}
+
+    mcp = PartialMCP()
+    res = await _approve_and_send(mcp, "biz_demo", "12345", "12345", cid, via="button")
+    assert res["ok"] is True
+    reply = res["reply"]
+    assert "Sent: 1, failed: 1" in reply
+    assert "Gupta Electricals" in reply
+    assert "/link Gupta Electricals" in reply
+    sent = [args for _, tool, args in mcp.calls if tool == "send_outbound"]
+    assert sent and sent[-1]["text"] == reply
+    assert sent[-1]["channel"] == "telegram_owner"
