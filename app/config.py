@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     telegram_webhook_secret: str = "dev-webhook-secret"
     owner_telegram_ids: Annotated[list[int], NoDecode] = []
     customer_bot_username: str = ""
+    telegram_debounce_seconds: float = 0.8
     import_max_mb: int = 10
     import_token_ttl_days: int = 7
     import_dir: str = "./data/imports"
