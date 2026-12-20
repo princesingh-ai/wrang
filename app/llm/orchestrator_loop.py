@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from app.core.intents import guard_owner_tool_call
 from app.llm.prompts import (
     P1_OWNER_PROMPT,
     P1_PROMPT_VERSION,
@@ -150,10 +151,21 @@ async def run_owner_loop(
 
         if resolved is None:
             result: dict = {"ok": False, "error": f"unknown tool: {parsed.get('tool')}"}
+            recorded_tool = parsed.get("tool")
         else:
             server, tool = resolved
+            guarded = guard_owner_tool_call(owner_text, server, tool, args)
+            if guarded != (server, tool, args):
+                server, tool, args = guarded
+                recorded_tool = tool
+                meta[-1]["tool_guard"] = {
+                    "from": parsed.get("tool"),
+                    "to": tool,
+                }
+            else:
+                recorded_tool = parsed.get("tool")
             result = await mcp.call(server, tool, args)
-        tool_calls.append({"tool": parsed.get("tool"), "args": args, "result": result})
+        tool_calls.append({"tool": recorded_tool, "args": args, "result": result})
         meta[-1]["tool_result"] = result
         messages.append({"role": "assistant", "content": raw})
         messages.append(

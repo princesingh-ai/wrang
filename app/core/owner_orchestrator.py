@@ -10,8 +10,9 @@ from app.config import get_settings
 from app.core import owner_import, owner_tools
 from app.core.approval_gate import pending_campaigns, record_approval
 from app.core.audit import log_audit
+from app.core.intents import is_greeting
 from app.core.router import owner_for_telegram
-from app.llm.orchestrator_loop import run_owner_loop
+from app.llm.orchestrator_loop import LoopResult, run_owner_loop
 from app.models import Business, Campaign, Interaction, Transaction
 from app.models.db import session_scope
 from app.obs.logging import log_event
@@ -212,14 +213,22 @@ async def handle_owner_message(
     if normalized in REJECT_WORDS:
         return await _typed_reject(mcp=mcp, bid=bid, chat_id=chat_id, sender_id=sender_id)
 
-    result = await run_owner_loop(
-        llm=llm,
-        mcp=mcp,
-        business_id=bid,
-        business_name=business_name,
-        owner_text=text,
-        history=history,
-    )
+    if is_greeting(text):
+        result = LoopResult(
+            message=(
+                "Namaste! Kaise help karun? Outstanding, shop score ya campaign "
+                "ke liye pooch sakte hain."
+            )
+        )
+    else:
+        result = await run_owner_loop(
+            llm=llm,
+            mcp=mcp,
+            business_id=bid,
+            business_name=business_name,
+            owner_text=text,
+            history=history,
+        )
     reply = result.message or "Abhi koi jawab nahi bana. Kripya dobara try karein."
     warnings: list[str] = []
     for tool_call in result.tool_calls:
