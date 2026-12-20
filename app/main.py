@@ -11,6 +11,7 @@ from sqlalchemy import func, or_, select, text
 
 from app.api.imports_api import router as imports_router
 from app.api.webhooks_razorpay import router as razorpay_router
+from app.api.webhooks_telegram import purge_old_telegram_updates
 from app.api.webhooks_telegram import router as telegram_router
 from app.channels.telegram_adapter import fetch_bot_identity
 from app.config import get_settings
@@ -73,6 +74,12 @@ async def lifespan(app: FastAPI):
             log_event("imports_cleanup", removed=removed)
     except Exception as exc:  # noqa: BLE001
         log_event("imports_cleanup_failed", error=_short_error(exc))
+    try:
+        removed = await purge_old_telegram_updates()
+        if removed:
+            log_event("telegram_updates_cleanup", removed=removed)
+    except Exception as exc:  # noqa: BLE001
+        log_event("telegram_updates_cleanup_failed", error_class=type(exc).__name__)
     try:
         async with session_scope() as s:
             await log_owner_shop_overlaps(s, settings.business_id)

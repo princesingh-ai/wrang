@@ -1,10 +1,13 @@
 """Telegram webhook endpoints for owner and customer bots."""
 
 import hmac
+from datetime import timedelta
 from typing import Any
 
 from fastapi import APIRouter, Request
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.channels.base import InboundMessage
 from app.channels.telegram_adapter import build_telegram_adapters
@@ -15,10 +18,14 @@ from app.core.telegram_queue import enqueue_inbound
 from app.llm.sarvam import SarvamClient
 from app.mcp_client import MCPClient
 from app.models import TelegramUpdate
+from app.models.base import utcnow
+from app.models.business import new_id
 from app.models.db import session_scope
 from app.obs.logging import log_event
 
 router = APIRouter()
+
+TELEGRAM_UPDATE_RETENTION_DAYS = 7
 
 
 def _secret_ok(request: Request, expected: str) -> bool:
@@ -42,25 +49,38 @@ async def _claim_update(role: str, update: dict[str, Any]) -> bool:
     callback_id = _callback_id(update)
     if update_id is None and callback_id is None:
         return True
-    try:
-        async with session_scope() as s:
-            s.add(
-                TelegramUpdate(
-                    business_id=get_settings().business_id,
-                    role=role,
-                    update_id=update_id,
-                    callback_id=callback_id,
-                )
-            )
-        return True
-    except IntegrityError:
+    values = {
+        "id": new_id(),
+        "business_id": get_settings().business_id,
+        "role": role,
+        "update_id": update_id,
+        "callback_id": callback_id,
+        "received_at": utcnow(),
+    }
+    async with session_scope() as s:
+        dialect = s.get_bind().dialect.name
+        insert_fn = pg_insert if dialect == "postgresql" else sqlite_insert
+        result = await s.execute(
+            insert_fn(TelegramUpdate).values(**values).on_conflict_do_nothing()
+        )
+        inserted = bool(result.rowcount)
+    if not inserted:
         log_event(
             "telegram_update_duplicate",
             role=role,
             update_id=update_id,
             callback_id=callback_id,
         )
-        return False
+    return inserted
+
+
+async def purge_old_telegram_updates(days: int = TELEGRAM_UPDATE_RETENTION_DAYS) -> int:
+    cutoff = utcnow() - timedelta(days=days)
+    async with session_scope() as s:
+        result = await s.execute(
+            delete(TelegramUpdate).where(TelegramUpdate.received_at < cutoff)
+        )
+        return int(result.rowcount or 0)
 
 
 async def _process_batch(role: str, inbound: InboundMessage, callback_ids: list[str]) -> None:
@@ -111,12 +131,19 @@ async def _accept_update(role: str, request: Request) -> dict:
     if adapter is None:
         return {"ok": True}
     inbound = adapter.parse_update(update)
-    enqueue_inbound(
-        role=role,
-        inbound=inbound,
-        callback_id=_callback_id(update),
-        processor=_process_batch,
-    )
+    try:
+        enqueue_inbound(
+            role=role,
+            inbound=inbound,
+            callback_id=_callback_id(update),
+            processor=_process_batch,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log_event(
+            "telegram_enqueue_failed",
+            role=role,
+            error_class=type(exc).__name__,
+        )
     return {"ok": True}
 
 
