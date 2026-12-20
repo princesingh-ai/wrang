@@ -1,11 +1,12 @@
 """Ledger MCP server — deterministic read tools over shops and invoices."""
 
-from datetime import date
+from datetime import date, timedelta
 
 from mcp.server.mcpserver import MCPServer
 from sqlalchemy import func, select
 
 from app.models import Payment, Shop, Transaction
+from app.models.base import utcnow
 from app.models.db import session_scope
 from app.services.credit_score import (
     label_for_score,
@@ -23,6 +24,11 @@ from mcp_servers.common.ledger_calc import (
     shop_outstanding_map,
 )
 from mcp_servers.common.money import to_rupees
+from mcp_servers.common.ordering import (
+    invoice_key,
+    normalize_sort_mode,
+    overdueness_key,
+)
 from mcp_servers.common.scope import business_id
 
 mcp = MCPServer("wrang-ledger")
@@ -65,6 +71,8 @@ async def get_outstanding(
     shop_id: str | None = None,
     min_days_overdue: int = 0,
     limit: int = 50,
+    sort: str = "overdue",
+    order_by: str | None = None,
 ) -> dict:
     """Outstanding invoices with aging buckets, all computed from verified payments."""
     try:
@@ -107,7 +115,8 @@ async def get_outstanding(
                         "days_overdue": days_overdue,
                     }
                 )
-            items.sort(key=lambda x: (-x["days_overdue"], x["invoice_no"]))
+            mode = normalize_sort_mode(order_by or sort)
+            items.sort(key=lambda x: invoice_key(x, mode))
             count = len(items)
             items = items[: max(0, int(limit))]
             await audit(s, "tool.get_outstanding", details={"shop_id": shop_id, "count": count})
@@ -116,6 +125,7 @@ async def get_outstanding(
                 count=count,
                 buckets={k: to_rupees(v) for k, v in buckets.items()},
                 items=items,
+                sort=mode,
             )
     except Exception as exc:  # noqa: BLE001
         return err(f"get_outstanding failed: {exc}")
@@ -324,23 +334,47 @@ async def get_business_summary() -> dict:
                 (await s.execute(select(Shop).where(Shop.business_id == bid))).scalars().all()
             )
             shop_map = {sh.id: sh for sh in shops}
-            per_shop: dict[str, int] = {}
+            per_shop: dict[str, dict] = {}
             total_paise = 0
             count = 0
+            buckets = {"0-15": 0, "16-30": 0, "31-60": 0, "60+": 0}
             for row in rows:
                 inv = row["invoice"]
                 out = row["outstanding_paise"]
                 if out <= 0:
                     continue
+                days_overdue = max(0, (today - inv.due_date).days)
+                bucket = (
+                    "0-15"
+                    if days_overdue <= 15
+                    else "16-30"
+                    if days_overdue <= 30
+                    else "31-60"
+                    if days_overdue <= 60
+                    else "60+"
+                )
+                buckets[bucket] += out
                 total_paise += out
                 count += 1
-                per_shop[inv.shop_id] = per_shop.get(inv.shop_id, 0) + out
-            ordered = sorted(per_shop.items(), key=lambda kv: (-kv[1], shop_map[kv[0]].name))[:5]
-            top = [
-                {"shop_id": sid, "name": shop_map[sid].name, "outstanding": to_rupees(amt)}
-                for sid, amt in ordered
+                entry = per_shop.setdefault(
+                    inv.shop_id, {"outstanding_paise": 0, "days_overdue": 0, "invoices": 0}
+                )
+                entry["outstanding_paise"] += out
+                entry["days_overdue"] = max(entry["days_overdue"], days_overdue)
+                entry["invoices"] += 1
+            overdue_shops = [
+                {
+                    "shop_id": sid,
+                    "name": shop_map[sid].name,
+                    "outstanding": to_rupees(amounts["outstanding_paise"]),
+                    "days_overdue": amounts["days_overdue"],
+                    "invoice_count": amounts["invoices"],
+                }
+                for sid, amounts in per_shop.items()
                 if sid in shop_map
             ]
+            overdue_shops.sort(key=overdueness_key)
+            top = [s for s in overdue_shops if s["days_overdue"] > 0][:5]
             month_start = date(today.year, today.month, 1)
             recovered = (
                 await s.execute(
@@ -351,12 +385,26 @@ async def get_business_summary() -> dict:
                     )
                 )
             ).scalar_one()
+            week_start = utcnow() - timedelta(days=7)
+            recovered_week = (
+                await s.execute(
+                    select(func.coalesce(func.sum(Payment.amount_paise), 0)).where(
+                        Payment.business_id == bid,
+                        Payment.status == "captured",
+                        Payment.created_at >= week_start,
+                    )
+                )
+            ).scalar_one()
             await audit(s, "tool.get_business_summary", details={"count": count})
             return ok(
                 total_outstanding=to_rupees(int(total_paise)),
                 count=count,
+                shop_count=len(per_shop),
+                buckets={k: to_rupees(v) for k, v in buckets.items()},
                 top_overdue_shops=top,
+                overdue_shops=overdue_shops,
                 recovered_this_month=to_rupees(int(recovered)),
+                recovered_this_week=to_rupees(int(recovered_week)),
             )
     except Exception as exc:  # noqa: BLE001
         return err(f"get_business_summary failed: {exc}")
