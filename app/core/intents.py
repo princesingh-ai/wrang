@@ -47,14 +47,15 @@ def _summary_call(text: str) -> tuple[str, str, dict[str, Any]]:
 def guard_owner_tool_call(
     owner_text: str, server: str, tool: str, args: dict[str, Any]
 ) -> tuple[str, str, dict[str, Any]]:
-    """Block summary/count misroutes to draft_campaign; allow only explicit draft intent."""
+    """Block summary/count misroutes to draft_campaign; explicit draft terms win."""
     if tool != "draft_campaign":
         return server, tool, args
     text = owner_text or ""
-    has_count_summary = bool(_SUMMARY_RE.search(text) or _OUTSTANDING_RE.search(text))
-    has_draft_command = bool(_DRAFT_COMMAND_RE.search(text))
-    if has_count_summary and not has_draft_command:
-        return _summary_call(text)
-    if has_draft_command or _CAMPAIGN_RE.search(text) or _TERMS_RE.search(text):
+    has_campaign_intent = bool(
+        _DRAFT_COMMAND_RE.search(text)
+        or _CAMPAIGN_RE.search(text)
+        or _TERMS_RE.search(text)
+    )
+    if has_campaign_intent:
         return server, tool, args
     return _summary_call(text)
