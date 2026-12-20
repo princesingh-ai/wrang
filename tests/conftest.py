@@ -113,7 +113,16 @@ async def db_env(tmp_path, monkeypatch):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     async with session_scope() as s:
-        await seed_business(s, "biz_demo", "Sharma Wholesale", [12345])
+        # Explicit dev shop so delivery/greeting tests exercise a linked shop;
+        # every other seeded shop stays NULL/unlinked like production seeding.
+        await seed_business(
+            s,
+            "biz_demo",
+            "Sharma Wholesale",
+            [12345],
+            dev_shop_chat_id=7000000001,
+            dev_shop_name="Sharma Traders",
+        )
     yield url
     await reset_db()
     get_settings.cache_clear()

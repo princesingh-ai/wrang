@@ -87,7 +87,10 @@ async def run_owner_loop(
     while True:
         try:
             raw = await llm.complete(
-                messages, temperature=0.2, prompt_version=P1_PROMPT_VERSION
+                messages,
+                temperature=0.2,
+                max_tokens=768,
+                prompt_version=P1_PROMPT_VERSION,
             )
         except Exception as exc:  # noqa: BLE001
             return LoopResult(
@@ -192,7 +195,7 @@ async def run_p5_fallback(
     raw = ""
     try:
         raw = await llm.complete(
-            messages, temperature=0.0, prompt_version=P5_PROMPT_VERSION
+            messages, temperature=0.0, max_tokens=512, prompt_version=P5_PROMPT_VERSION
         )
     except Exception as exc:  # noqa: BLE001
         meta.append(

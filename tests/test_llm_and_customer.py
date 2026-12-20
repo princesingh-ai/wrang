@@ -104,6 +104,8 @@ async def test_paid_claim_never_settles_and_sanitizes_brand(mcp_client):
                 )
             ).scalar_one()
             shop = (await s.execute(select(Shop).where(Shop.id == inv.shop_id))).scalar_one()
+            shop.telegram_chat_id = 7000000002
+            await s.flush()
             inv_id = inv.id
             chat_id = str(shop.telegram_chat_id)
             inv_no = inv.invoice_no
@@ -169,6 +171,8 @@ async def test_dispute_pauses_shop_and_escalates(mcp_client):
                 await s.execute(select(Invoice).where(Invoice.status == "open").limit(1))
             ).scalar_one()
             shop = (await s.execute(select(Shop).where(Shop.id == inv.shop_id))).scalar_one()
+            shop.telegram_chat_id = 7000000003
+            await s.flush()
             chat_id = str(shop.telegram_chat_id)
             inv_no = inv.invoice_no
             shop_id = shop.id

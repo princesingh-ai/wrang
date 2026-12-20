@@ -19,6 +19,20 @@ TOKEN_ALPHABET = string.ascii_letters + string.digits
 TOKEN_LEN = 16
 
 
+def is_placeholder_telegram_chat_id(value: object) -> bool:
+    if value is None:
+        return False
+    try:
+        numeric = int(str(value))
+    except (TypeError, ValueError):
+        return True
+    return str(numeric).startswith("900000") or numeric < 1_000_000_000 or numeric <= 0
+
+
+def is_linked_telegram_chat_id(value: object) -> bool:
+    return value is not None and not is_placeholder_telegram_chat_id(value)
+
+
 def new_token() -> str:
     return "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(TOKEN_LEN))
 

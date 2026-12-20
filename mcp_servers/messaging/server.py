@@ -19,8 +19,9 @@ async def send_outbound(
     actions: list[dict] | None = None,
     document_url: str | None = None,
     channel: str | None = None,
+    edit_message_id: str | None = None,
 ) -> dict:
-    """Send a text/buttons/document message via the channel's role-specific bot."""
+    """Send (or edit-in-place) a text/buttons/document message via the role's bot."""
     try:
         if kind not in ("text", "buttons", "document"):
             return err("kind must be text, buttons or document")
@@ -35,6 +36,7 @@ async def send_outbound(
             text=text,
             actions=actions or [],
             document_url=document_url,
+            edit_message_id=str(edit_message_id) if edit_message_id else None,
         )
         result = await factory_send(msg)
         async with session_scope() as s:
@@ -43,11 +45,19 @@ async def send_outbound(
                 "tool.send_outbound",
                 entity_type="chat",
                 entity_id=str(chat_id),
-                details={"kind": kind, "channel": channel, "ok": result.get("ok")},
+                details={
+                    "kind": kind,
+                    "channel": channel,
+                    "ok": result.get("ok"),
+                    "edited": bool(edit_message_id),
+                },
             )
         if not result.get("ok"):
             return err(result.get("error", "send failed"))
-        return ok(sent=True)
+        response: dict = {"sent": True}
+        if result.get("message_id"):
+            response["message_id"] = result["message_id"]
+        return ok(**response)
     except Exception as exc:  # noqa: BLE001
         return err(f"send_outbound failed: {exc}")
 

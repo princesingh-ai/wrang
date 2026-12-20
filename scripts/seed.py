@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import os
 from datetime import date, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -150,6 +151,8 @@ async def seed_business(
     owner_ids: list[int],
     today: date | None = None,
     empty: bool = False,
+    dev_shop_chat_id: int | None = None,
+    dev_shop_name: str = "Sharma Traders",
 ) -> None:
     today = today or date.today()
     now = utcnow()
@@ -161,12 +164,15 @@ async def seed_business(
     inv_seq = 0
     pay_seq = 0
     for idx, spec in enumerate([] if empty else SHOPS, start=1):
+        chat_id = None
+        if dev_shop_chat_id is not None and spec["name"].lower() == dev_shop_name.lower():
+            chat_id = int(dev_shop_chat_id)
         shop = Shop(
             business_id=business_id,
             name=spec["name"],
             language_pref=spec["lang"],
             responsiveness=spec["resp"],
-            telegram_chat_id=900000000 + idx,  # placeholder for dev; real ids set in pilot
+            telegram_chat_id=chat_id,
         )
         session.add(shop)
         await session.flush()
@@ -248,6 +254,16 @@ async def main() -> None:
     parser.add_argument(
         "--empty", action="store_true", help="create business/owner only, zero shops"
     )
+    parser.add_argument(
+        "--dev-shop-chat-id",
+        type=int,
+        default=int(os.getenv("SEED_DEV_SHOP_CHAT_ID") or 0) or None,
+        help="explicitly link one dev shop chat id; all other seeded shops stay unlinked",
+    )
+    parser.add_argument(
+        "--dev-shop-name",
+        default=os.getenv("SEED_DEV_SHOP_NAME") or "Sharma Traders",
+    )
     args = parser.parse_args()
     settings = get_settings()
     engine = get_engine()
@@ -261,6 +277,8 @@ async def main() -> None:
             settings.business_name,
             settings.owner_telegram_ids,
             empty=args.empty,
+            dev_shop_chat_id=args.dev_shop_chat_id,
+            dev_shop_name=args.dev_shop_name,
         )
     label = "empty business" if args.empty else "business"
     print(f"Seeded {label} {settings.business_id} ({settings.business_name})")

@@ -107,6 +107,9 @@ uv run python -m scripts.seed
 uv run python scripts/doctor.py
 ```
 
+Seeded shops start with `telegram_chat_id = NULL` (unlinked). To link one explicit
+dev shop during seeding, use `uv run python -m scripts.seed --dev-shop-chat-id <real_chat_id> --dev-shop-name "Sharma Traders"` (or `SEED_DEV_SHOP_CHAT_ID` / `SEED_DEV_SHOP_NAME`). Link other shops from the owner bot with `/link <shop name>`.
+
 Start the Quick Tunnel in its own terminal and leave it running:
 
 ```bash
@@ -272,8 +275,11 @@ curl -s "https://api.telegram.org/bot$TELEGRAM_OWNER_BOT_TOKEN/getWebhookInfo"
 Replace `<quick-tunnel-url>` with the URL printed by `cloudflared tunnel --url` (or your
 Named Tunnel hostname). Quick Tunnel restarts change the hostname, so re-run both
 `setWebhook` commands after every restart. Each bot needs the human to open it and tap
-`/start` once before Telegram delivers messages. Map shop chats by updating
-`shops.telegram_chat_id` from placeholder seed ids.
+`/start` once before Telegram delivers messages. Seeded shops have no Telegram chat id;
+link each real shop with `/link <shop name>` from the owner bot (or set
+`SEED_DEV_SHOP_CHAT_ID` for one explicit dev shop). Migration `0010` clears legacy
+placeholder ids (`900000xxx` or `< 1000000000`) to `NULL` so they are never treated as
+deliverable chats.
 
 **Never map an owner Telegram ID as a shop.** The owner ID belongs only to the owner bot;
 if the same ID is also stored in `shops.telegram_chat_id`, the customer bot treats that chat
@@ -286,11 +292,48 @@ account:
 docker compose exec -T db psql -U wrang -d wrang -c "update shops set telegram_chat_id = null where telegram_chat_id = <owner_telegram_id>;"
 ```
 
-Inbound updates are queued in memory per chat (rapid plain-text messages are batched with
-`TELEGRAM_DEBOUNCE_SECONDS`; callbacks, commands and uploads are processed separately in
-order). A process restart or crash drops anything still queued, and `telegram_updates`
-dedupe rows are kept for 7 days (startup purges older rows) — so an in-flight update can be
-lost on restart rather than retried. Keep the app process stable during chat testing.
+Inbound updates are queued in memory per chat. Rapid plain-text messages are batched with
+`TELEGRAM_DEBOUNCE_SECONDS` (default `0.4s`); slash commands, callbacks and uploads bypass
+debounce and run separately in order. Pure punctuation/emoji is ignored as a no-op (it
+never calls tools and does not reset a pending text batch). A process restart or crash
+drops anything still queued, and `telegram_updates` dedupe rows are kept for 7 days
+(startup purges older rows) — so an in-flight update can be lost on restart rather than
+retried. Keep the app process stable during chat testing.
+
+### Owner bot latency, telemetry and campaign UX
+
+Deterministic fast paths answer greetings, summaries (`summary`, `overview`,
+`kitne pending`, `kitne payments baki`), overdue lists (`5 overdue`, `top 5 by amount`),
+inline callbacks/approvals, and commands (`/score`, `/link`, `/import`, `/template`,
+`/addshop`) without calling the LLM. LLM calls (P1/P5 and non-draft prompts) use lowered
+`max_tokens`; set `SARVAM_REASONING_EFFORT` only if the Sarvam model supports it. MCP stdio
+sessions are opened once in the app lifespan and reused across turns.
+
+Every owner turn logs `owner_turn_timing` with `mcp_ms`, `llm_ms`, `db_ms`, `turn_ms`,
+`tool_calls`, `used_fast_path`, `update_id` and `chat_id`. In `ENV=dev`, send
+`/debug_latency` to the owner bot for a summary of the last turns (p95, fast-path count,
+last rows). Target p95: summary under 4s, draft under 8s.
+
+Slow owner operations send an immediate `⏳ Checking...` message and edit it in place
+with the final reply. Owner cards are deterministic (not LLM prose):
+
+- Summary card: totals/buckets, top overdue shops, recovered-this-week, with
+  `[Top 5 overdue] [All overdue] [Full list]` buttons.
+- Draft card: per-shop amount (no `- 0% =` noise for plain terms), label, days overdue,
+  linked/not-linked status, and `[Approve] [Edit terms] [Cancel]` buttons.
+- Selection/terms clarifications use inline buttons (`[Top 5 overdue] [All N]
+  [Overdue N] [Cancel]`, then `[Plain request] [2% / 3 din] [2% / 7 din] [Custom]`).
+  Pending campaign selection, custom-terms and draft state is persisted per chat in
+  `interactions` so follow-up turns continue the same campaign flow.
+- Ordering is deterministic everywhere: default `days_overdue DESC`, then `amount DESC`,
+  then `shop_name`; `top N by amount` uses `amount DESC`. Lists display the ordering used,
+  and the summary top 5 matches a `draft 5 overdue` draft.
+
+Unlinked shops (NULL or placeholder `< 1000000000` / `900000*`) are caught before approval:
+the owner sees `⚠️ N/N shops not linked to Telegram. Approve anyway to save draft?` with
+`[Approve] [Cancel] [Show /link commands]`. `send_campaign` reports these as
+`telegram_not_linked` (with `/link <shop>` guidance in the reply); real API/send failures
+are reported as `delivery_failed`.
 
 ### Daily health check
 
@@ -362,9 +405,11 @@ IMPORT_DIR=./data/imports                  # gitignored; files auto-deleted afte
 Run migrations and (optionally) seed an empty business + owner for clean import testing:
 
 ```bash
-uv run alembic upgrade head                 # applies 0009 (head)
+uv run alembic upgrade head                 # applies 0010 (head)
 uv run python -m scripts.seed --empty       # business + owner, zero shops/invoices
-# or keep the 15-shop demo: uv run python -m scripts.seed
+# or keep the 15-shop demo (all unlinked): uv run python -m scripts.seed
+# link one explicit dev shop at seed time:
+# uv run python -m scripts.seed --dev-shop-chat-id <chat_id> --dev-shop-name "Sharma Traders"
 ```
 
 The owner Telegram id must be in `OWNER_TELEGRAM_IDS` (seeded into `owner_users`).
@@ -527,9 +572,9 @@ Both routes verify `X-Telegram-Bot-Api-Secret-Token` with constant-time compare,
 callback queries, and process updates in a background task. Pending Telegram updates can
 also be polled via `TelegramAdapter.poll_once` for local testing.
 
-Shop chats are mapped by `shops.telegram_chat_id` (the seed uses placeholder ids
-`900000001..900000015`; replace them with the shop contact's real Telegram chat id
-before a pilot conversation).
+Shop chats are mapped by `shops.telegram_chat_id`. Seed leaves all shops `NULL`; link a
+real shop via `/link <shop name>` from the owner bot (or pass `--dev-shop-chat-id` to seed
+one explicit dev shop). Migration `0010` clears legacy `900000xxx` placeholders.
 
 ## 4. Razorpay test-mode webhook
 
@@ -615,14 +660,22 @@ reason.
   a proxy is not rewriting the raw body.
 - **Telegram 401/403** — token wrong or bot not started by the user; Telegram requires
   the user to `/start` the bot first.
+- **Campaign says `telegram_not_linked` / "not linked to Telegram"** — the shop has
+  `telegram_chat_id` NULL or a placeholder (`900000xxx` or `< 1000000000`). Run
+  `uv run alembic upgrade head` (applies `0010` cleanup), generate a fresh link with
+  `/link <shop name>` in the owner bot, and have the shop open it in the customer bot.
+  Check linked status:
+  `select name, telegram_chat_id from shops order by name;` — real linked ids are
+  `>= 1000000000` and must not be the owner's Telegram id.
 - **Duplicate webhook** — expected; `processed_webhook_events` has UNIQUE
   `header_event_id` (from `x-razorpay-event-id`), composite PK `(event_id, payment_id)`,
   and a duplicate `razorpay_payment_id` guard.
 - **JSON drift from the LLM** — two malformed P1 responses in a row trigger the
   temperature-0 P5 router. All raw/parsed LLM I/O is stored in `interactions.meta_json`
   for debugging.
-- **Rollback** — `alembic downgrade -1` reverts the latest migration; the pilot has no
-  destructive data migrations. Keep `.env` and the Postgres volume backed up locally.
+- **Rollback** — `alembic downgrade -1` reverts the latest schema migration; migration
+  `0010` is a one-way data cleanup that nulls placeholder shop chat ids and has an
+  intentional no-op downgrade. Keep `.env` and the Postgres volume backed up locally.
 
 ## Backup & restore
 

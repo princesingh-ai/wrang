@@ -10,6 +10,7 @@ from typing import Any
 
 from app.channels.base import InboundMessage
 from app.config import get_settings
+from app.core.intents import is_noise_text
 from app.obs.logging import log_warning
 
 Processor = Callable[[str, InboundMessage, list[str]], Awaitable[Any]]
@@ -56,9 +57,12 @@ def _combine(items: list[InboundMessage]) -> InboundMessage:
     if len(items) == 1:
         return items[0]
     first = items[0]
-    text = "\n".join(
-        (item.text or "").strip() for item in items if (item.text or "").strip()
-    )
+    parts = [
+        (item.text or "").strip()
+        for item in items
+        if (item.text or "").strip() and not is_noise_text(item.text or "")
+    ]
+    text = "\n".join(parts)
     return InboundMessage(
         channel=first.channel,
         business_id=first.business_id,
@@ -121,6 +125,13 @@ def enqueue_inbound(
     callback_id: str | None = None,
 ) -> None:
     """Queue an inbound update for its chat; rapid text messages are batched."""
+    if (
+        inbound.action is None
+        and not inbound.attachments
+        and is_noise_text(inbound.text)
+    ):
+        # Pure punctuation/emoji is a no-op and must not reset a pending debounce.
+        return
     key = (role, str(inbound.chat_id))
     state = _chats.get(key)
     if state is None:

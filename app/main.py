@@ -11,7 +11,7 @@ from sqlalchemy import func, or_, select, text
 
 from app.api.imports_api import router as imports_router
 from app.api.webhooks_razorpay import router as razorpay_router
-from app.api.webhooks_telegram import purge_old_telegram_updates
+from app.api.webhooks_telegram import purge_old_telegram_updates, set_shared_mcp
 from app.api.webhooks_telegram import router as telegram_router
 from app.channels.telegram_adapter import fetch_bot_identity
 from app.config import get_settings
@@ -90,13 +90,16 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # noqa: BLE001
         log_event("telegram_bot_identity_check_failed", error_class=type(exc).__name__)
     async with MCPClient(settings.business_id) as mcp:
+        await mcp.warm()
         scheduler = create_scheduler(mcp, settings)
         scheduler.start()
         app.state.mcp = mcp
         app.state.scheduler = scheduler
+        set_shared_mcp(mcp)
         try:
             yield
         finally:
+            set_shared_mcp(None)
             scheduler.shutdown(wait=False)
 
 

@@ -26,6 +26,7 @@ class OutboundMessage:
     text: str = ""
     actions: list[dict[str, Any]] = field(default_factory=list)
     document_url: str | None = None
+    edit_message_id: str | None = None
 
 
 def action_button(label: str, action_id: str, entity_id: str) -> dict:
@@ -34,8 +35,10 @@ def action_button(label: str, action_id: str, entity_id: str) -> dict:
 
 
 class ChannelAdapter(ABC):
+    supports_edit: bool = False
+
     @abstractmethod
-    async def send(self, message: OutboundMessage) -> None: ...
+    async def send(self, message: OutboundMessage) -> Any: ...
 
     @abstractmethod
     def parse_inbound(self, raw: dict[str, Any]) -> InboundMessage: ...

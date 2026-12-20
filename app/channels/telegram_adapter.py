@@ -21,6 +21,8 @@ from app.config import get_settings
 
 
 class TelegramAdapter(ChannelAdapter):
+    supports_edit = True
+
     def __init__(self, channel: str, token: str, business_id: str) -> None:
         self.channel = channel
         self.token = token
@@ -49,23 +51,39 @@ class TelegramAdapter(ChannelAdapter):
             )
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
-    async def send(self, message: OutboundMessage) -> None:
+    async def send(self, message: OutboundMessage) -> str | None:
         chat_id = message.chat_id
+        if message.edit_message_id:
+            kwargs: dict[str, Any] = {
+                "chat_id": chat_id,
+                "message_id": int(message.edit_message_id),
+                "text": message.text,
+            }
+            if message.kind == "buttons" and message.actions:
+                kwargs["reply_markup"] = self._keyboard(message.actions)
+            try:
+                await self.bot.edit_message_text(**kwargs)
+                return str(message.edit_message_id)
+            except Exception:  # noqa: BLE001
+                # Edit can fail if the ack message was deleted/too old; send a fresh one.
+                pass
         if message.kind == "buttons" and message.actions:
             try:
-                await self.bot.send_message(
+                sent = await self.bot.send_message(
                     chat_id=chat_id,
                     text=message.text,
                     reply_markup=self._keyboard(message.actions),
                 )
-                return
+                return str(getattr(sent, "message_id", "")) or None
             except Exception:  # noqa: BLE001
                 # Platforms without inline buttons get a numbered text menu.
                 menu = "\n".join(
                     f"{i}. {a['label']}" for i, a in enumerate(message.actions, start=1)
                 )
-                await self.bot.send_message(chat_id=chat_id, text=f"{message.text}\n\n{menu}")
-                return
+                sent = await self.bot.send_message(
+                    chat_id=chat_id, text=f"{message.text}\n\n{menu}"
+                )
+                return str(getattr(sent, "message_id", "")) or None
         if message.kind == "document":
             if not message.document_url:
                 raise ValueError("document message requires document_url")
@@ -83,8 +101,9 @@ class TelegramAdapter(ChannelAdapter):
             else:
                 document = message.document_url
             await self.bot.send_document(chat_id=chat_id, document=document)
-            return
-        await self.bot.send_message(chat_id=chat_id, text=message.text)
+            return None
+        sent = await self.bot.send_message(chat_id=chat_id, text=message.text)
+        return str(getattr(sent, "message_id", "")) or None
 
     def parse_inbound(self, raw: dict[str, Any]) -> InboundMessage:
         if any(k in raw for k in ("message", "callback_query", "edited_message")):
