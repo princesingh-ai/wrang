@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -12,6 +13,7 @@ from app.config import get_settings
 from app.obs.logging import log_warning
 
 Processor = Callable[[str, InboundMessage, list[str]], Awaitable[Any]]
+_NON_BATCHABLE_TEXT_RE = re.compile(r"^\s*(?:/|naya\s+shop\s*:)", re.IGNORECASE)
 
 
 @dataclass
@@ -38,7 +40,7 @@ def _batchable(inbound: InboundMessage) -> bool:
     if inbound.action is not None or inbound.attachments:
         return False
     text = (inbound.text or "").strip()
-    return bool(text) and not text.startswith("/")
+    return bool(text) and not _NON_BATCHABLE_TEXT_RE.match(text)
 
 
 def _same_sender(left: InboundMessage, right: InboundMessage) -> bool:

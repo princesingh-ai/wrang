@@ -82,3 +82,55 @@ async def test_rapid_plain_text_messages_are_batched(monkeypatch):
     assert await wait_telegram_idle(timeout=2)
     assert len(received) == 1
     assert received[0].text == "Early payment 2% off\n3 din mai"
+
+
+async def test_callbacks_commands_and_uploads_are_not_batched(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_DEBOUNCE_SECONDS", "0.2")
+    get_settings.cache_clear()
+    received: list[tuple[InboundMessage, list[str]]] = []
+
+    async def processor(role, inbound, callback_ids):
+        received.append((inbound, callback_ids))
+
+    upload = InboundMessage(
+        channel="telegram_owner",
+        business_id="biz_demo",
+        chat_id="c1",
+        sender_id="c1",
+        role="owner",
+        text="",
+        attachments=[{"file_id": "doc1"}],
+    )
+    reset_telegram_queue()
+    enqueue_inbound(role="owner", inbound=_item("c1", "pending text"), processor=processor)
+    enqueue_inbound(
+        role="owner", inbound=_item("c1", "/link Sharma Traders"), processor=processor
+    )
+    enqueue_inbound(
+        role="owner", inbound=_item("c1", "/addshop Naya shop: X, 1"), processor=processor
+    )
+    enqueue_inbound(
+        role="owner", inbound=_item("c1", "Naya shop: Y, 2"), processor=processor
+    )
+    enqueue_inbound(role="owner", inbound=upload, processor=processor)
+    enqueue_inbound(
+        role="owner",
+        inbound=_item("c1", "", action="action:approve:cmp1"),
+        processor=processor,
+        callback_id="cb1",
+    )
+
+    assert await wait_telegram_idle(timeout=2)
+    texts = [inbound.text for inbound, _ in received]
+    assert texts == [
+        "pending text",
+        "/link Sharma Traders",
+        "/addshop Naya shop: X, 1",
+        "Naya shop: Y, 2",
+        "",
+        "",
+    ]
+    assert received[4][0].attachments == [{"file_id": "doc1"}]
+    assert received[5][0].action == "action:approve:cmp1"
+    assert received[5][1] == ["cb1"]
+    assert all(callback_ids == [] for _, callback_ids in received[:5])
