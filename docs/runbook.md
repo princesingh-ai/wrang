@@ -230,6 +230,19 @@ Test from the dashboard: create a ₹1 payment link in test mode, pay with
 Webhooks → the endpoint's event log, and locally in `/tmp/wrang-pilot.log`,
 `/tmp/wrang-pilot.err`, and the `audit_log` table.
 
+### Telegram bot setup (BotFather)
+
+Create two separate bots with @BotFather (`/newbot`). Use `/setname` to name them
+**Wrang Owner** and **Wrang Customer** so the two chats are easy to tell apart on a
+phone. Set each bot's token to `TELEGRAM_OWNER_BOT_TOKEN` and
+`TELEGRAM_CUSTOMER_BOT_TOKEN`; startup fails with `ConfigError` if the tokens are
+identical or share the same numeric bot id.
+
+Test with a **second Telegram account**: your own account is the owner (listed in
+`OWNER_TELEGRAM_IDS`), and the second account is the shop that opens the customer bot's
+link. Never use the owner account to test the customer bot or map that owner id into
+`shops.telegram_chat_id`.
+
 ### Telegram webhook setup
 
 The app uses webhook mode with fixed routes (the bot token is **not** in the URL path):
@@ -308,6 +321,11 @@ Also check the Razorpay dashboard → Webhooks for failed deliveries in the last
 - **DB corrupted / bad data**: stop writes (`docker compose stop app`), restore with
   `scripts/restore.sh ~/wrang-backups/<file>.sql.gz --target-db wrang`, then confirm with
   `docker compose exec -T app uv run alembic current` and `docker compose start app`.
+- **Owner chat shows shop/customer replies or the wrong bot answers**: check the logs for
+  `owner_shop_id_overlap` and clear that owner id from `shops.telegram_chat_id`
+  (`update shops set telegram_chat_id = null where ...`). Confirm each bot has its own
+  token, its webhook points at its own path (`/webhooks/telegram/owner` vs
+  `/webhooks/telegram/customer`), and their BotFather names are Wrang Owner / Wrang Customer.
 
 
 ## Data import — first wholesaler
