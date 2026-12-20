@@ -54,7 +54,12 @@ async def run_daily_summary(
         res = await mcp.call(
             "messaging",
             "send_outbound",
-            {"chat_id": chat_id, "kind": "text", "text": text},
+            {
+                "chat_id": chat_id,
+                "channel": "telegram_owner",
+                "kind": "text",
+                "text": text,
+            },
         )
         if res.get("ok"):
             sent += 1

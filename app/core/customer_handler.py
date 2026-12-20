@@ -8,7 +8,8 @@ from sqlalchemy import select
 from app.channels.base import InboundMessage
 from app.config import get_settings
 from app.core.audit import log_audit
-from app.core.router import shop_for_chat
+from app.core.intents import is_greeting
+from app.core.router import shop_for_chat, warn_owner_shop_overlap
 from app.llm.orchestrator_loop import today_ist
 from app.llm.prompts import (
     P2_CLASSIFIER_PROMPT,
@@ -201,11 +202,16 @@ def _numeric_id(value: object) -> int:
         return -1
 
 
-async def _send_customer(mcp: Any, chat_id: str, text: str) -> None:
-    await mcp.call(
+async def _send_customer(mcp: Any, chat_id: str, text: str) -> dict:
+    return await mcp.call(
         "messaging",
         "send_outbound",
-        {"chat_id": chat_id, "kind": "text", "text": text},
+        {
+            "chat_id": chat_id,
+            "channel": "telegram_customer",
+            "kind": "text",
+            "text": text,
+        },
     )
 
 
@@ -245,6 +251,7 @@ async def _handle_start_or_dev(
                 entity_type="shop",
                 entity_id=shop_id,
             )
+            warn_owner_shop_overlap(business_id=bid, telegram_id=numeric, shop=shop)
         reply = f"Dev link ho gaya: {shop_name}"
         await _send_customer(mcp, chat_id, reply)
         return {"ok": True, "linked": True, "shop_id": shop_id, "reply": reply}
@@ -265,6 +272,7 @@ async def _handle_start_or_dev(
                 )
             else:
                 shop_id, shop_name = shop.id, shop.name
+                warn_owner_shop_overlap(business_id=bid, telegram_id=numeric, shop=shop)
                 await log_audit(
                     s,
                     bid,
@@ -314,6 +322,7 @@ async def _handle_start_or_dev(
                 "send_outbound",
                 {
                     "chat_id": str(owner_tg),
+                    "channel": "telegram_owner",
                     "kind": "text",
                     "text": f"{shop_name} linked ✅",
                 },
@@ -333,6 +342,7 @@ async def _handle_start_or_dev(
             await _send_customer(mcp, chat_id, reply)
             return {"ok": False, "error": "shop not found", "reply": reply}
         shop_id, shop_name = shop.id, shop.name
+        warn_owner_shop_overlap(business_id=bid, telegram_id=numeric, shop=shop)
         await log_audit(
             s,
             bid,
@@ -364,7 +374,12 @@ async def handle_customer_message(
         await mcp.call(
             "messaging",
             "send_outbound",
-            {"chat_id": chat_id, "kind": "text", "text": reply_text},
+            {
+                "chat_id": chat_id,
+                "channel": "telegram_customer",
+                "kind": "text",
+                "text": reply_text,
+            },
         )
         async with session_scope() as s:
             await log_audit(
@@ -396,12 +411,18 @@ async def handle_customer_message(
             )
         if shop is None:
             await log_audit(s, bid, "customer.unknown_chat", actor_type="unknown", actor_id=chat_id)
-            return {"ok": False, "error": "shop not found"}
+            reply = (
+                "Namaste! Aapka shop humare paas linked nahi hai. "
+                "Kripya owner se apna link maangein."
+            )
+            await _send_customer(mcp, chat_id, reply)
+            return {"ok": False, "error": "shop not found", "reply": reply}
         business = (
             await s.execute(select(Business).where(Business.id == bid))
         ).scalar_one_or_none()
         business_name = business.name if business else settings.business_name
         shop_id, shop_name = shop.id, shop.name
+        warn_owner_shop_overlap(business_id=bid, telegram_id=numeric, shop=shop)
         language_pref = shop.language_pref
         s.add(
             Interaction(
@@ -422,6 +443,40 @@ async def handle_customer_message(
             actor_id=shop_id,
             details={"text": text[:500]},
         )
+
+    if is_greeting(text):
+        reply = f"Namaste {shop_name} ji"
+        send_res = await _send_customer(mcp, chat_id, reply)
+        if not isinstance(send_res, dict):
+            send_res = {"ok": True}
+        async with session_scope() as s:
+            s.add(
+                Interaction(
+                    business_id=bid,
+                    shop_id=shop_id,
+                    channel=inbound.channel,
+                    direction="outbound",
+                    role="shop",
+                    text=reply,
+                    meta_json={"intent": "greeting", "send": send_res},
+                )
+            )
+            await log_audit(
+                s,
+                bid,
+                "customer.greeting",
+                actor_type="system",
+                actor_id=shop_id,
+                details={"sent": bool(send_res.get("ok"))},
+            )
+        return {
+            "ok": True,
+            "intent": "greeting",
+            "reply": reply,
+            "escalate": False,
+            "sent": bool(send_res.get("ok")),
+            "facts": {"intent": "greeting"},
+        }
 
     classifier, p2_meta = await _classify(llm, text)
     intent = classifier.get("intent", "other")
@@ -588,7 +643,12 @@ async def handle_customer_message(
     send_res = await mcp.call(
         "messaging",
         "send_outbound",
-        {"chat_id": chat_id, "kind": "text", "text": reply_text},
+        {
+            "chat_id": chat_id,
+            "channel": "telegram_customer",
+            "kind": "text",
+            "text": reply_text,
+        },
     )
 
     async with session_scope() as s:
@@ -649,6 +709,7 @@ async def handle_customer_message(
             "send_outbound",
             {
                 "chat_id": str(owner_tg),
+                "channel": "telegram_owner",
                 "kind": "text",
                 "text": f"Escalation from {shop_name}: {draft.get('escalate_reason') or intent}",
             },

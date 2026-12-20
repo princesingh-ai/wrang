@@ -41,3 +41,24 @@ def test_localhost_public_base_url_rejected_outside_dev(monkeypatch):
     monkeypatch.setenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000")
     with pytest.raises(ConfigError):
         Settings()
+
+
+def test_same_owner_and_customer_bot_token_fails_fast(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_OWNER_BOT_TOKEN", "111111:same_token")
+    monkeypatch.setenv("TELEGRAM_CUSTOMER_BOT_TOKEN", "111111:same_token")
+    with pytest.raises(ConfigError):
+        Settings()
+
+
+def test_same_bot_id_with_different_secret_fails_fast(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_OWNER_BOT_TOKEN", "111111:one_secret")
+    monkeypatch.setenv("TELEGRAM_CUSTOMER_BOT_TOKEN", "111111:other_secret")
+    with pytest.raises(ConfigError):
+        Settings()
+
+
+def test_distinct_bot_tokens_are_accepted(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_OWNER_BOT_TOKEN", "111111:owner_secret")
+    monkeypatch.setenv("TELEGRAM_CUSTOMER_BOT_TOKEN", "222222:customer_secret")
+    settings = Settings()
+    assert settings.telegram_owner_bot_token != settings.telegram_customer_bot_token

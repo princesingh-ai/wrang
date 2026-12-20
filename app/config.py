@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     telegram_webhook_secret: str = "dev-webhook-secret"
     owner_telegram_ids: Annotated[list[int], NoDecode] = []
     customer_bot_username: str = ""
+    telegram_debounce_seconds: float = 0.8
     import_max_mb: int = 10
     import_token_ttl_days: int = 7
     import_dir: str = "./data/imports"
@@ -87,6 +88,16 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _runtime_guards(self) -> "Settings":
+        owner_token = self.telegram_owner_bot_token.strip()
+        customer_token = self.telegram_customer_bot_token.strip()
+        if owner_token and customer_token:
+            owner_id = owner_token.split(":", 1)[0]
+            customer_id = customer_token.split(":", 1)[0]
+            if owner_token == customer_token or owner_id == customer_id:
+                raise ConfigError(
+                    "TELEGRAM_OWNER_BOT_TOKEN and TELEGRAM_CUSTOMER_BOT_TOKEN must belong "
+                    "to two different @BotFather bots"
+                )
         if self.env == "prod" and self.payment_mode == "simulator":
             raise ConfigError("PAYMENT_MODE=simulator is not allowed when ENV=prod")
         if _is_local_base_url(self.public_base_url):

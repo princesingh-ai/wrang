@@ -13,7 +13,7 @@ from app.models.ledger import (
     Shop,
     Transaction,
 )
-from app.models.ops import AuditLog, Interaction, ProcessedWebhookEvent
+from app.models.ops import AuditLog, Interaction, ProcessedWebhookEvent, TelegramUpdate
 
 __all__ = [
     "AuditLog",
@@ -35,5 +35,6 @@ __all__ = [
     "ProcessedWebhookEvent",
     "Shop",
     "ShopLinkToken",
+    "TelegramUpdate",
     "Transaction",
 ]

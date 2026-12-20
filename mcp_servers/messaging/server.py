@@ -1,15 +1,12 @@
 """Messaging MCP server — platform-neutral outbound send via channel factory."""
 
 from mcp.server.mcpserver import MCPServer
-from sqlalchemy import select
 
 from app.channels.base import OutboundMessage
 from app.channels.factory import send_outbound as factory_send
-from app.models import OwnerUser
 from app.models.db import session_scope
 from mcp_servers.common.db import audit
 from mcp_servers.common.envelope import err, ok
-from mcp_servers.common.scope import business_id
 
 mcp = MCPServer("wrang-messaging")
 
@@ -21,30 +18,16 @@ async def send_outbound(
     text: str,
     actions: list[dict] | None = None,
     document_url: str | None = None,
+    channel: str | None = None,
 ) -> dict:
-    """Send a text/buttons/document message. Routes to owner or customer channel."""
+    """Send a text/buttons/document message via the channel's role-specific bot."""
     try:
         if kind not in ("text", "buttons", "document"):
             return err("kind must be text, buttons or document")
         if kind == "buttons" and not actions:
             return err("buttons message requires actions")
-        channel = "telegram_customer"
-        try:
-            tg_id = int(str(chat_id))
-        except ValueError:
-            tg_id = None
-        if tg_id is not None:
-            async with session_scope() as s:
-                owner = (
-                    await s.execute(
-                        select(OwnerUser.id).where(
-                            OwnerUser.business_id == business_id(),
-                            OwnerUser.telegram_id == tg_id,
-                        )
-                    )
-                ).first()
-                if owner:
-                    channel = "telegram_owner"
+        if channel not in ("telegram_owner", "telegram_customer"):
+            return err("channel must be telegram_owner or telegram_customer")
         msg = OutboundMessage(
             channel=channel,
             chat_id=str(chat_id),
@@ -60,7 +43,7 @@ async def send_outbound(
                 "tool.send_outbound",
                 entity_type="chat",
                 entity_id=str(chat_id),
-                details={"kind": kind, "ok": result.get("ok")},
+                details={"kind": kind, "channel": channel, "ok": result.get("ok")},
             )
         if not result.get("ok"):
             return err(result.get("error", "send failed"))

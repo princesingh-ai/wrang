@@ -11,6 +11,7 @@ from sqlalchemy import select  # noqa: E402
 from app.channels.base import ChannelAdapter, InboundMessage, OutboundMessage  # noqa: E402
 from app.channels.factory import register_adapter, reset_adapters  # noqa: E402
 from app.config import Settings, get_settings  # noqa: E402
+from app.core.telegram_queue import reset_telegram_queue  # noqa: E402
 from app.mcp_client import MCPClient  # noqa: E402
 from app.models import Base  # noqa: E402
 from app.models.db import get_engine, reset_db, session_scope  # noqa: E402
@@ -23,9 +24,10 @@ TEST_ENV = {
     "SARVAM_API_KEY": "test-sarvam-key",
     "SARVAM_MODEL": "sarvam-105b",
     "SARVAM_BASE_URL": "http://127.0.0.1:1",
-    "TELEGRAM_OWNER_BOT_TOKEN": "123456:TEST_OWNER_TOKEN",
-    "TELEGRAM_CUSTOMER_BOT_TOKEN": "123456:TEST_CUSTOMER_TOKEN",
+    "TELEGRAM_OWNER_BOT_TOKEN": "111111:TEST_OWNER_TOKEN",
+    "TELEGRAM_CUSTOMER_BOT_TOKEN": "222222:TEST_CUSTOMER_TOKEN",
     "TELEGRAM_WEBHOOK_SECRET": "test-webhook-secret",
+    "TELEGRAM_DEBOUNCE_SECONDS": "0.05",
     "OWNER_TELEGRAM_IDS": "12345",
     "RAZORPAY_KEY_ID": "rzp_test_dummy",
     "RAZORPAY_KEY_SECRET": "test-razorpay-secret",
@@ -80,6 +82,7 @@ def isolated_test_env(monkeypatch):
         monkeypatch.setenv(key, value)
     get_settings.cache_clear()
     reset_adapters()
+    reset_telegram_queue()
     adapters = {
         "telegram_owner": FakeChannelAdapter("telegram_owner"),
         "telegram_customer": FakeChannelAdapter("telegram_customer"),
@@ -88,6 +91,7 @@ def isolated_test_env(monkeypatch):
         register_adapter(channel, adapter)
     yield adapters
     reset_adapters()
+    reset_telegram_queue()
     get_settings.cache_clear()
 
 

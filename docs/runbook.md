@@ -230,6 +230,19 @@ Test from the dashboard: create a ₹1 payment link in test mode, pay with
 Webhooks → the endpoint's event log, and locally in `/tmp/wrang-pilot.log`,
 `/tmp/wrang-pilot.err`, and the `audit_log` table.
 
+### Telegram bot setup (BotFather)
+
+Create two separate bots with @BotFather (`/newbot`). Use `/setname` to name them
+**Wrang Owner** and **Wrang Customer** so the two chats are easy to tell apart on a
+phone. Set each bot's token to `TELEGRAM_OWNER_BOT_TOKEN` and
+`TELEGRAM_CUSTOMER_BOT_TOKEN`; startup fails with `ConfigError` if the tokens are
+identical or share the same numeric bot id.
+
+Test with a **second Telegram account**: your own account is the owner (listed in
+`OWNER_TELEGRAM_IDS`), and the second account is the shop that opens the customer bot's
+link. Never use the owner account to test the customer bot or map that owner id into
+`shops.telegram_chat_id`.
+
 ### Telegram webhook setup
 
 The app uses webhook mode with fixed routes (the bot token is **not** in the URL path):
@@ -261,6 +274,23 @@ Named Tunnel hostname). Quick Tunnel restarts change the hostname, so re-run bot
 `setWebhook` commands after every restart. Each bot needs the human to open it and tap
 `/start` once before Telegram delivers messages. Map shop chats by updating
 `shops.telegram_chat_id` from placeholder seed ids.
+
+**Never map an owner Telegram ID as a shop.** The owner ID belongs only to the owner bot;
+if the same ID is also stored in `shops.telegram_chat_id`, the customer bot treats that chat
+as a shop (showing customer replies) and startup/request logs an `owner_shop_id_overlap`
+warning. Keep `shops.telegram_chat_id` for real shop accounts only and use a second Telegram
+account to test the customer bot. If you already mapped it, unmap it and relink a real shop
+account:
+
+```bash
+docker compose exec -T db psql -U wrang -d wrang -c "update shops set telegram_chat_id = null where telegram_chat_id = <owner_telegram_id>;"
+```
+
+Inbound updates are queued in memory per chat (rapid plain-text messages are batched with
+`TELEGRAM_DEBOUNCE_SECONDS`; callbacks, commands and uploads are processed separately in
+order). A process restart or crash drops anything still queued, and `telegram_updates`
+dedupe rows are kept for 7 days (startup purges older rows) — so an in-flight update can be
+lost on restart rather than retried. Keep the app process stable during chat testing.
 
 ### Daily health check
 
@@ -302,6 +332,15 @@ Also check the Razorpay dashboard → Webhooks for failed deliveries in the last
 - **DB corrupted / bad data**: stop writes (`docker compose stop app`), restore with
   `scripts/restore.sh ~/wrang-backups/<file>.sql.gz --target-db wrang`, then confirm with
   `docker compose exec -T app uv run alembic current` and `docker compose start app`.
+- **Owner chat shows shop/customer replies or the wrong bot answers**: check the logs for
+  `owner_shop_id_overlap` and unmap that owner id from shops (`update shops set
+  telegram_chat_id = null where telegram_chat_id = <owner_telegram_id>;`), then test the
+  customer bot from a second Telegram account. Confirm each bot has its own token, its
+  webhook points at its own path (`/webhooks/telegram/owner` vs
+  `/webhooks/telegram/customer`), and their BotFather names are Wrang Owner / Wrang Customer.
+- **Telegram update lost after restart** — the per-chat FIFO/debounce queue is in memory;
+  a restart drops pending updates and their `telegram_updates` dedupe row prevents immediate
+  replay. Send the message again after the app is healthy.
 
 
 ## Data import — first wholesaler
@@ -323,7 +362,7 @@ IMPORT_DIR=./data/imports                  # gitignored; files auto-deleted afte
 Run migrations and (optionally) seed an empty business + owner for clean import testing:
 
 ```bash
-uv run alembic upgrade head                 # applies 0008
+uv run alembic upgrade head                 # applies 0009 (head)
 uv run python -m scripts.seed --empty       # business + owner, zero shops/invoices
 # or keep the 15-shop demo: uv run python -m scripts.seed
 ```

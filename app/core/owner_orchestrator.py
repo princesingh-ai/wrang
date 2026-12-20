@@ -10,8 +10,9 @@ from app.config import get_settings
 from app.core import owner_import, owner_tools
 from app.core.approval_gate import pending_campaigns, record_approval
 from app.core.audit import log_audit
+from app.core.intents import is_greeting
 from app.core.router import owner_for_telegram
-from app.llm.orchestrator_loop import run_owner_loop
+from app.llm.orchestrator_loop import LoopResult, run_owner_loop
 from app.models import Business, Campaign, Interaction, Transaction
 from app.models.db import session_scope
 from app.obs.logging import log_event
@@ -42,6 +43,7 @@ async def _send_owner(mcp: Any, chat_id: str, text: str, actions: list | None = 
         "send_outbound",
         {
             "chat_id": chat_id,
+            "channel": "telegram_owner",
             "kind": kind,
             "text": text,
             "actions": actions or [],
@@ -211,14 +213,22 @@ async def handle_owner_message(
     if normalized in REJECT_WORDS:
         return await _typed_reject(mcp=mcp, bid=bid, chat_id=chat_id, sender_id=sender_id)
 
-    result = await run_owner_loop(
-        llm=llm,
-        mcp=mcp,
-        business_id=bid,
-        business_name=business_name,
-        owner_text=text,
-        history=history,
-    )
+    if is_greeting(text):
+        result = LoopResult(
+            message=(
+                "Namaste! Kaise help karun? Outstanding, shop score ya campaign "
+                "ke liye pooch sakte hain."
+            )
+        )
+    else:
+        result = await run_owner_loop(
+            llm=llm,
+            mcp=mcp,
+            business_id=bid,
+            business_name=business_name,
+            owner_text=text,
+            history=history,
+        )
     reply = result.message or "Abhi koi jawab nahi bana. Kripya dobara try karein."
     warnings: list[str] = []
     for tool_call in result.tool_calls:
@@ -311,6 +321,25 @@ async def _approve_and_send(
             f"Campaign approve ho gaya. Sent: {send_res.get('sent_count')}, "
             f"failed: {send_res.get('failed')}."
         )
+        failed_shops = send_res.get("failed_shops") or []
+        unlinked = [
+            str(item.get("name") or item.get("shop_id"))
+            for item in failed_shops
+            if item.get("reason") == "telegram_not_linked"
+        ]
+        if unlinked:
+            links = ", ".join(f"/link {name}" for name in unlinked)
+            reply += (
+                f"\nLinked nahi hain: {', '.join(unlinked)}. "
+                f"Pehle link karein: {links}"
+            )
+        other_failed = [
+            str(item.get("name") or item.get("shop_id"))
+            for item in failed_shops
+            if item.get("reason") != "telegram_not_linked"
+        ]
+        if other_failed:
+            reply += f"\nSend fail hue: {', '.join(other_failed)}."
     else:
         reply = f"Approve ho gaya lekin send fail hua: {send_res.get('error')}"
     async with session_scope() as s:
