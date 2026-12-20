@@ -70,7 +70,10 @@ async def send_outbound(message: OutboundMessage) -> dict:
     if adapter is None:
         return {"ok": False, "error": f"no adapter for channel {message.channel}"}
     try:
-        await adapter.send(message)
-        return {"ok": True}
+        message_id = await adapter.send(message)
+        result: dict[str, Any] = {"ok": True}
+        if message_id:
+            result["message_id"] = str(message_id)
+        return result
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
