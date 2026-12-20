@@ -1,7 +1,7 @@
 """Campaigns MCP server — plan, draft, send (approval-gated), status."""
 
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from mcp.server.mcpserver import MCPServer
@@ -24,6 +24,7 @@ from app.models.db import session_scope
 from app.obs.logging import log_event
 from app.services.credit_score import label_for_score, recompute_shop_score
 from app.services.razorpay_client import RazorpayClient
+from app.services.shop_links import is_linked_telegram_chat_id
 from mcp_servers.common.db import audit
 from mcp_servers.common.dispatch import deliver
 from mcp_servers.common.envelope import err, ok
@@ -32,7 +33,7 @@ from mcp_servers.common.ledger_calc import (
     invoice_balances,
     shop_outstanding_map,
 )
-from mcp_servers.common.money import to_paise, to_rupees
+from mcp_servers.common.money import format_inr, to_paise, to_rupees
 from mcp_servers.common.scope import business_id
 
 mcp = MCPServer("wrang-campaigns")
@@ -41,18 +42,7 @@ LABEL_RANK = {"Reliable": 0, "Okay": 1, "Risky": 2, "new": 3, "New": 3}
 
 
 def _format_inr(value: object) -> str:
-    rupees = int(round(float(value or 0)))
-    text = str(abs(rupees))
-    if len(text) > 3:
-        head, tail = text[:-3], text[-3:]
-        groups: list[str] = []
-        while len(head) > 2:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        if head:
-            groups.insert(0, head)
-        text = ",".join(groups) + "," + tail
-    return ("-" if rupees < 0 else "") + "₹" + text
+    return format_inr(value)
 
 
 async def _shop_score_for_campaign(s, shop: Shop) -> dict:
@@ -201,6 +191,7 @@ async def draft_campaign(shop_ids: list[str], terms: dict) -> dict:
             if missing:
                 return err(f"shop not found: {missing[0]}")
             balances = await invoice_balances(s, bid)
+            today = date.today()
             shop_data = []
             for sid in shop_ids:
                 shop = shops[sid]
@@ -210,9 +201,21 @@ async def draft_campaign(shop_ids: list[str], terms: dict) -> dict:
                 original = sum(r["outstanding_paise"] for r in inv_rows)
                 if original <= 0:
                     return err(f"shop {shop.name} has no outstanding")
-                shop_data.append((shop, inv_rows, original))
+                days_overdue = max(
+                    (
+                        max(0, (today - r["invoice"].due_date).days)
+                        for r in inv_rows
+                        if r["outstanding_paise"] > 0
+                    ),
+                    default=0,
+                )
+                shop_data.append((shop, inv_rows, original, days_overdue))
+            shop_data.sort(
+                key=lambda row: (-row[3], -row[2], row[0].name.lower())
+            )
             score_by_shop = {
-                shop.id: await _shop_score_for_campaign(s, shop) for shop, _, _ in shop_data
+                shop.id: await _shop_score_for_campaign(s, shop)
+                for shop, _, _, _ in shop_data
             }
             biz_name = await _business_name(s, bid)
             now = utcnow()
@@ -235,10 +238,11 @@ async def draft_campaign(shop_ids: list[str], terms: dict) -> dict:
             drafts = []
             target_total = 0
             llm = SarvamClient()
-            for shop, inv_rows, original in shop_data:
+            for shop, inv_rows, original, days_overdue in shop_data:
                 sid = shop.id
                 discount = _discount_paise(original, pct) if ttype == "discount" else 0
                 payable = original - discount
+                linked = is_linked_telegram_chat_id(shop.telegram_chat_id)
                 invoice_ids = [r["invoice"].id for r in inv_rows if r["outstanding_paise"] > 0]
                 invoice_nos = [
                     r["invoice"].invoice_no for r in inv_rows if r["outstanding_paise"] > 0
@@ -319,6 +323,8 @@ async def draft_campaign(shop_ids: list[str], terms: dict) -> dict:
                         "label": score_by_shop[sid]["label"],
                         "credibility_label": score_by_shop[sid]["label"],
                         "score": score_by_shop[sid]["score"],
+                        "days_overdue": days_overdue,
+                        "linked": linked,
                         "message": message,
                         "math": {
                             "original": to_rupees(original),
@@ -338,6 +344,11 @@ async def draft_campaign(shop_ids: list[str], terms: dict) -> dict:
             return ok(
                 campaign_id=campaign.id,
                 status="pending_approval",
+                terms={
+                    "type": ttype,
+                    "discount_pct": pct,
+                    "deadline_days": deadline_days,
+                },
                 drafts=drafts,
             )
     except Exception as exc:  # noqa: BLE001
@@ -407,7 +418,7 @@ async def send_campaign(campaign_id: str) -> dict:
                         {"shop_id": t.shop_id, "name": None, "reason": "shop_not_found"}
                     )
                     continue
-                if shop.telegram_chat_id is None:
+                if not is_linked_telegram_chat_id(shop.telegram_chat_id):
                     failed += 1
                     failed_shops.append(
                         {
