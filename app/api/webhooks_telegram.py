@@ -4,6 +4,7 @@ import hmac
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Request
+from sqlalchemy.exc import IntegrityError
 
 from app.channels.telegram_adapter import build_telegram_adapters
 from app.config import get_settings
@@ -11,6 +12,9 @@ from app.core.customer_handler import handle_customer_message
 from app.core.owner_orchestrator import handle_owner_message
 from app.llm.sarvam import SarvamClient
 from app.mcp_client import MCPClient
+from app.models import TelegramUpdate
+from app.models.db import session_scope
+from app.obs.logging import log_event
 
 router = APIRouter()
 
@@ -57,12 +61,46 @@ async def _dispatch(role: str, update: dict[str, Any]) -> None:
     await adapter.close()
 
 
+async def _claim_update(role: str, update: dict[str, Any]) -> bool:
+    raw_update_id = update.get("update_id")
+    try:
+        update_id = int(raw_update_id) if raw_update_id is not None else None
+    except (TypeError, ValueError):
+        update_id = None
+    callback = update.get("callback_query")
+    callback_id = callback.get("id") if isinstance(callback, dict) else None
+    callback_id = str(callback_id) if callback_id is not None else None
+    if update_id is None and callback_id is None:
+        return True
+    try:
+        async with session_scope() as s:
+            s.add(
+                TelegramUpdate(
+                    business_id=get_settings().business_id,
+                    role=role,
+                    update_id=update_id,
+                    callback_id=callback_id,
+                )
+            )
+        return True
+    except IntegrityError:
+        log_event(
+            "telegram_update_duplicate",
+            role=role,
+            update_id=update_id,
+            callback_id=callback_id,
+        )
+        return False
+
+
 @router.post("/webhooks/telegram/owner")
 async def telegram_owner_webhook(request: Request, background: BackgroundTasks) -> dict:
     settings = get_settings()
     if not _secret_ok(request, settings.telegram_webhook_secret):
         return {"ok": False, "error": "invalid secret"}
     update = await request.json()
+    if not await _claim_update("owner", update):
+        return {"ok": True}
     if "callback_query" in update:
         adapter = build_telegram_adapters().get("telegram_owner")
         if adapter is not None:
@@ -77,6 +115,8 @@ async def telegram_customer_webhook(request: Request, background: BackgroundTask
     if not _secret_ok(request, settings.telegram_webhook_secret):
         return {"ok": False, "error": "invalid secret"}
     update = await request.json()
+    if not await _claim_update("customer", update):
+        return {"ok": True}
     if "callback_query" in update:
         adapter = build_telegram_adapters().get("telegram_customer")
         if adapter is not None:

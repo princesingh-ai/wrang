@@ -102,7 +102,7 @@ async def test_send_outbound_uses_role_specific_bot_token(isolated_test_env, mon
 
 
 async def test_webhooks_route_outbound_through_correct_bot_token(
-    isolated_test_env, monkeypatch
+    db_env, isolated_test_env, monkeypatch
 ):
     sent, seen = _install_fake_telegram(monkeypatch)
     settings = get_settings()
