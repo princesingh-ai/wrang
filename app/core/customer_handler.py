@@ -8,6 +8,7 @@ from sqlalchemy import select
 from app.channels.base import InboundMessage
 from app.config import get_settings
 from app.core.audit import log_audit
+from app.core.intents import is_greeting
 from app.core.router import shop_for_chat, warn_owner_shop_overlap
 from app.llm.orchestrator_loop import today_ist
 from app.llm.prompts import (
@@ -201,8 +202,8 @@ def _numeric_id(value: object) -> int:
         return -1
 
 
-async def _send_customer(mcp: Any, chat_id: str, text: str) -> None:
-    await mcp.call(
+async def _send_customer(mcp: Any, chat_id: str, text: str) -> dict:
+    return await mcp.call(
         "messaging",
         "send_outbound",
         {
@@ -442,6 +443,40 @@ async def handle_customer_message(
             actor_id=shop_id,
             details={"text": text[:500]},
         )
+
+    if is_greeting(text):
+        reply = f"Namaste {shop_name} ji"
+        send_res = await _send_customer(mcp, chat_id, reply)
+        if not isinstance(send_res, dict):
+            send_res = {"ok": True}
+        async with session_scope() as s:
+            s.add(
+                Interaction(
+                    business_id=bid,
+                    shop_id=shop_id,
+                    channel=inbound.channel,
+                    direction="outbound",
+                    role="shop",
+                    text=reply,
+                    meta_json={"intent": "greeting", "send": send_res},
+                )
+            )
+            await log_audit(
+                s,
+                bid,
+                "customer.greeting",
+                actor_type="system",
+                actor_id=shop_id,
+                details={"sent": bool(send_res.get("ok"))},
+            )
+        return {
+            "ok": True,
+            "intent": "greeting",
+            "reply": reply,
+            "escalate": False,
+            "sent": bool(send_res.get("ok")),
+            "facts": {"intent": "greeting"},
+        }
 
     classifier, p2_meta = await _classify(llm, text)
     intent = classifier.get("intent", "other")
