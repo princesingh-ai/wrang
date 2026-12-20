@@ -256,11 +256,11 @@ async def test_approve_and_send_partial_reply_guides_linking(db_env):
     res = await _approve_and_send(mcp, "biz_demo", "12345", "12345", cid, via="button")
     assert res["ok"] is True
     reply = res["reply"]
-    assert "Sent: 1, failed: 2" in reply
-    assert "Gupta Electricals" in reply
-    assert "/link Gupta Electricals" in reply
+    assert "❌ 1 sent, 1 not linked to Telegram." in reply
+    assert "Unlinked: Gupta Electricals" in reply
+    assert "/link Gupta Electricals (ya har shop ka /link)." in reply
     assert "/link Balaji Hardware" not in reply
-    assert "Send fail hue: Balaji Hardware." in reply
+    assert "Delivery failed: Balaji Hardware." in reply
     sent = [args for _, tool, args in mcp.calls if tool == "send_outbound"]
     assert sent and sent[-1]["text"] == reply
     assert sent[-1]["channel"] == "telegram_owner"
