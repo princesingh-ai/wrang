@@ -6,6 +6,7 @@ from app.core.approval_gate import record_approval
 from app.models import Campaign, CampaignTarget, Shop
 from app.models.base import utcnow
 from app.models.db import session_scope
+from mcp_servers.campaigns import server as campaigns_server
 
 
 async def test_draft_has_tool_math_and_send_requires_approval(mcp_client):
@@ -135,7 +136,49 @@ async def test_send_campaign_reports_sent_and_failed_shops(mcp_client):
         sent = await mcp.call("campaigns", "send_campaign", {"campaign_id": cid})
     assert sent["ok"], sent
     assert sent["sent_count"] == 1 and sent["failed"] == 1
+    assert {"sent_count", "failed", "sent_shops", "failed_shops"} <= set(sent)
     assert sent["sent_shops"] == ["Sharma Traders"]
     assert sent["failed_shops"] == [
         {"shop_id": gupta_id, "name": "Gupta Electricals", "reason": "telegram_not_linked"}
+    ]
+
+
+async def test_send_campaign_reports_delivery_failure_reason(db_env, monkeypatch):
+    async with session_scope() as s:
+        shop = (
+            await s.execute(select(Shop).where(Shop.name == "Sharma Traders"))
+        ).scalar_one()
+        shop_id = shop.id
+        now = utcnow()
+        campaign = Campaign(
+            business_id="biz_demo",
+            agent="collections",
+            status="approved",
+            target_amount_paise=42000,
+            created_at=now - timedelta(minutes=1),
+            approved_at=now,
+            expires_at=now + timedelta(minutes=60),
+        )
+        s.add(campaign)
+        await s.flush()
+        s.add(
+            CampaignTarget(
+                campaign_id=campaign.id,
+                shop_id=shop_id,
+                message="Pay now",
+                math_json={},
+            )
+        )
+        cid = campaign.id
+
+    async def failing_deliver(channel, chat_id, text, **kwargs):
+        return {"ok": False, "error": "telegram down"}
+
+    monkeypatch.setattr(campaigns_server, "deliver", failing_deliver)
+    sent = await campaigns_server.send_campaign(cid)
+    assert sent["ok"] is True
+    assert sent["sent_count"] == 0 and sent["failed"] == 1
+    assert sent["sent_shops"] == []
+    assert sent["failed_shops"] == [
+        {"shop_id": shop_id, "name": "Sharma Traders", "reason": "delivery_failed"}
     ]

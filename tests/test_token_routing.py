@@ -27,7 +27,7 @@ class _FakeMCP:
             args = args or {}
             return await send_outbound(
                 OutboundMessage(
-                    channel=args.get("channel", "telegram_customer"),
+                    channel=args["channel"],
                     chat_id=str(args.get("chat_id", "")),
                     kind=args.get("kind", "text"),
                     text=args.get("text", ""),

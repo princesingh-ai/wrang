@@ -45,6 +45,11 @@ async def test_send_paths_never_touch_network(
         sent = await mcp.call(
             "messaging",
             "send_outbound",
-            {"chat_id": "900000001", "kind": "text", "text": "mcp guard"},
+            {
+                "chat_id": "900000001",
+                "channel": "telegram_customer",
+                "kind": "text",
+                "text": "mcp guard",
+            },
         )
     assert sent["ok"] is True, sent

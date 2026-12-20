@@ -47,6 +47,7 @@ async def test_customer_greeting_linked_shop_skips_llm(db_env):
     assert res["intent"] == "greeting"
     assert res["reply"] == "Namaste Sharma Traders ji"
     assert "data load nahi" not in res["reply"]
+    assert all(tool == "send_outbound" for _, tool, _ in mcp.calls)
     sends = [args for _, tool, args in mcp.calls if tool == "send_outbound"]
     assert len(sends) == 1
     assert sends[0]["channel"] == "telegram_customer"
@@ -71,6 +72,7 @@ async def test_customer_greeting_unknown_shop_returns_unknown_message(db_env):
     assert res["ok"] is False and res["error"] == "shop not found"
     assert "linked nahi hai" in res["reply"]
     assert "data load nahi" not in res["reply"]
+    assert all(tool == "send_outbound" for _, tool, _ in mcp.calls)
     sends = [args for _, tool, args in mcp.calls if tool == "send_outbound"]
     assert sends and sends[0]["channel"] == "telegram_customer"
     assert sends[0]["chat_id"] == "800999"
