@@ -209,6 +209,16 @@ class TelegramAdapter(ChannelAdapter):
                 await asyncio.sleep(0.5)
 
 
+async def fetch_bot_identity(token: str) -> dict[str, Any]:
+    """Return public bot identity (never log the token itself)."""
+    bot = Bot(token=token)
+    try:
+        me = await bot.get_me()
+        return {"id": me.id, "username": me.username or "", "name": me.full_name}
+    finally:
+        await bot.session.close()
+
+
 def build_telegram_adapters() -> dict[str, TelegramAdapter]:
     settings = get_settings()
     adapters: dict[str, TelegramAdapter] = {}

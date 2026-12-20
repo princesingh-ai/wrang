@@ -43,7 +43,13 @@ async def send_owner(mcp: Any, chat_id: str, text: str, actions: list | None = N
     await mcp.call(
         "messaging",
         "send_outbound",
-        {"chat_id": chat_id, "kind": kind, "text": text, "actions": actions or []},
+        {
+            "chat_id": chat_id,
+            "channel": "telegram_owner",
+            "kind": kind,
+            "text": text,
+            "actions": actions or [],
+        },
     )
 
 
@@ -386,6 +392,7 @@ async def handle_import_action(
             "send_outbound",
             {
                 "chat_id": chat_id,
+                "channel": "telegram_owner",
                 "kind": "document",
                 "text": f"Errors CSV — {imp.file_name}",
                 "document_url": url,

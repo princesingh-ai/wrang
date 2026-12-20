@@ -205,7 +205,12 @@ async def _send_customer(mcp: Any, chat_id: str, text: str) -> None:
     await mcp.call(
         "messaging",
         "send_outbound",
-        {"chat_id": chat_id, "kind": "text", "text": text},
+        {
+            "chat_id": chat_id,
+            "channel": "telegram_customer",
+            "kind": "text",
+            "text": text,
+        },
     )
 
 
@@ -314,6 +319,7 @@ async def _handle_start_or_dev(
                 "send_outbound",
                 {
                     "chat_id": str(owner_tg),
+                    "channel": "telegram_owner",
                     "kind": "text",
                     "text": f"{shop_name} linked ✅",
                 },
@@ -364,7 +370,12 @@ async def handle_customer_message(
         await mcp.call(
             "messaging",
             "send_outbound",
-            {"chat_id": chat_id, "kind": "text", "text": reply_text},
+            {
+                "chat_id": chat_id,
+                "channel": "telegram_customer",
+                "kind": "text",
+                "text": reply_text,
+            },
         )
         async with session_scope() as s:
             await log_audit(
@@ -588,7 +599,12 @@ async def handle_customer_message(
     send_res = await mcp.call(
         "messaging",
         "send_outbound",
-        {"chat_id": chat_id, "kind": "text", "text": reply_text},
+        {
+            "chat_id": chat_id,
+            "channel": "telegram_customer",
+            "kind": "text",
+            "text": reply_text,
+        },
     )
 
     async with session_scope() as s:
@@ -649,6 +665,7 @@ async def handle_customer_message(
             "send_outbound",
             {
                 "chat_id": str(owner_tg),
+                "channel": "telegram_owner",
                 "kind": "text",
                 "text": f"Escalation from {shop_name}: {draft.get('escalate_reason') or intent}",
             },

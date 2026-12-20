@@ -42,6 +42,7 @@ async def _send_owner(mcp: Any, chat_id: str, text: str, actions: list | None = 
         "send_outbound",
         {
             "chat_id": chat_id,
+            "channel": "telegram_owner",
             "kind": kind,
             "text": text,
             "actions": actions or [],

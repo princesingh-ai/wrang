@@ -114,6 +114,7 @@ async def handle_template(*, mcp: Any, chat_id: str) -> dict:
             "send_outbound",
             {
                 "chat_id": chat_id,
+                "channel": "telegram_owner",
                 "kind": "document",
                 "text": f"Template: {name}",
                 "document_url": url,

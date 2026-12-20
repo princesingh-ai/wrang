@@ -19,7 +19,7 @@ class _FakeMCP:
 
 
 async def test_owner_webhook_feeds_aiogram_dispatcher(db_env, monkeypatch):
-    monkeypatch.setenv("TELEGRAM_OWNER_BOT_TOKEN", "123456:AA_test_token")
+    monkeypatch.setenv("TELEGRAM_OWNER_BOT_TOKEN", "111111:AA_test_token")
     get_settings.cache_clear()
     received = []
 
