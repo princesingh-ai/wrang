@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.channels.base import InboundMessage
 from app.config import get_settings
 from app.core.audit import log_audit
-from app.core.router import shop_for_chat
+from app.core.router import shop_for_chat, warn_owner_shop_overlap
 from app.llm.orchestrator_loop import today_ist
 from app.llm.prompts import (
     P2_CLASSIFIER_PROMPT,
@@ -250,6 +250,7 @@ async def _handle_start_or_dev(
                 entity_type="shop",
                 entity_id=shop_id,
             )
+            warn_owner_shop_overlap(business_id=bid, telegram_id=numeric, shop=shop)
         reply = f"Dev link ho gaya: {shop_name}"
         await _send_customer(mcp, chat_id, reply)
         return {"ok": True, "linked": True, "shop_id": shop_id, "reply": reply}
@@ -270,6 +271,7 @@ async def _handle_start_or_dev(
                 )
             else:
                 shop_id, shop_name = shop.id, shop.name
+                warn_owner_shop_overlap(business_id=bid, telegram_id=numeric, shop=shop)
                 await log_audit(
                     s,
                     bid,
@@ -339,6 +341,7 @@ async def _handle_start_or_dev(
             await _send_customer(mcp, chat_id, reply)
             return {"ok": False, "error": "shop not found", "reply": reply}
         shop_id, shop_name = shop.id, shop.name
+        warn_owner_shop_overlap(business_id=bid, telegram_id=numeric, shop=shop)
         await log_audit(
             s,
             bid,
@@ -407,12 +410,18 @@ async def handle_customer_message(
             )
         if shop is None:
             await log_audit(s, bid, "customer.unknown_chat", actor_type="unknown", actor_id=chat_id)
-            return {"ok": False, "error": "shop not found"}
+            reply = (
+                "Namaste! Aapka shop humare paas linked nahi hai. "
+                "Kripya owner se apna link maangein."
+            )
+            await _send_customer(mcp, chat_id, reply)
+            return {"ok": False, "error": "shop not found", "reply": reply}
         business = (
             await s.execute(select(Business).where(Business.id == bid))
         ).scalar_one_or_none()
         business_name = business.name if business else settings.business_name
         shop_id, shop_name = shop.id, shop.name
+        warn_owner_shop_overlap(business_id=bid, telegram_id=numeric, shop=shop)
         language_pref = shop.language_pref
         s.add(
             Interaction(

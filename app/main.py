@@ -14,6 +14,7 @@ from app.api.webhooks_razorpay import router as razorpay_router
 from app.api.webhooks_telegram import router as telegram_router
 from app.channels.telegram_adapter import fetch_bot_identity
 from app.config import get_settings
+from app.core.router import log_owner_shop_overlaps
 from app.core.scheduler import create_scheduler
 from app.mcp_client import MCPClient
 from app.models import Campaign, PaymentClaim, ProcessedWebhookEvent
@@ -72,6 +73,11 @@ async def lifespan(app: FastAPI):
             log_event("imports_cleanup", removed=removed)
     except Exception as exc:  # noqa: BLE001
         log_event("imports_cleanup_failed", error=_short_error(exc))
+    try:
+        async with session_scope() as s:
+            await log_owner_shop_overlaps(s, settings.business_id)
+    except Exception as exc:  # noqa: BLE001
+        log_event("owner_shop_overlap_check_failed", error_class=type(exc).__name__)
     try:
         await _log_telegram_bot_identities()
     except Exception as exc:  # noqa: BLE001

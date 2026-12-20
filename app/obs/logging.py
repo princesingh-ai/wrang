@@ -58,3 +58,10 @@ def log_event(event: str, **fields: Any) -> None:
     logging.getLogger(EVENTS_LOGGER).info(
         event, extra={"event_data": {"event": event, "fields": clean}}
     )
+
+
+def log_warning(event: str, **fields: Any) -> None:
+    clean = {key: value for key, value in fields.items() if value is not None}
+    logging.getLogger(EVENTS_LOGGER).warning(
+        event, extra={"event_data": {"event": event, "fields": clean}}
+    )

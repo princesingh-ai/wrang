@@ -262,6 +262,12 @@ Named Tunnel hostname). Quick Tunnel restarts change the hostname, so re-run bot
 `/start` once before Telegram delivers messages. Map shop chats by updating
 `shops.telegram_chat_id` from placeholder seed ids.
 
+**Never map an owner Telegram ID as a shop.** The owner ID belongs only to the owner bot;
+if the same ID is also stored in `shops.telegram_chat_id`, the customer bot treats that chat
+as a shop (showing customer replies) and startup/request logs an `owner_shop_id_overlap`
+warning. Keep `shops.telegram_chat_id` for real shop accounts only and use a second Telegram
+account to test the customer bot.
+
 ### Daily health check
 
 Run every morning (five commands):
