@@ -52,11 +52,21 @@ _OVERDUE_AMOUNT_RE = re.compile(
     r"\b(?:by\s+amount|amount\s+wise|largest|highest\s+amount|sabse\s+zyada\s+amount)\b",
     re.IGNORECASE,
 )
+_FULL_LIST_RE = re.compile(
+    r"\b(?:kis\s+kis|kaun\s+kaun|kinko|"
+    r"full\s+(?:overdue\s+)?list|all\s+pending(?:\s+invoices?)?|"
+    r"sab\s+ka\s+baki|sabki\s+(?:baki|list)|sab\s+ke\s+baki)\b",
+    re.IGNORECASE,
+)
 _CAMPAIGN_SELECTION_RE = re.compile(
-    r"\b(?:bhejo\s+(?:message|msg|reminder)\s+inhe|"
-    r"inhe\s+(?:message|msg|reminder)\s+bhejo|"
-    r"(?:message|msg|reminder)\s+bhejo|"
-    r"bhejo\s+inhe)\b",
+    r"(?:\b(?:bhejo|bhej\s+do|send(?:\s+kar\s+do)?)\s+"
+    r"(?:(?:them|these|those|it|inhe|unhe|sabko|sab\s+ko)\s+)?"
+    r"(?:a\s+)?(?:payment\s+requests?|requests?|messages?|msgs?|reminders?)\b)"
+    r"|(?:\b(?:payment\s+requests?|requests?|messages?|msgs?|reminders?)\s+"
+    r"(?:bhejo|bhej\s+do|send\s+kar\s+do|bhej\s+dein)\b)"
+    r"|(?:\b(?:inhe|unhe|inn\s+sabh\w*|in\s+sab\w*)\s+"
+    r"(?:se\s+)?(?:paise|paisa|payment)\s+(?:mang\w*|maang\w*)\b)"
+    r"|(?:\b(?:inhe|unhe)\s+(?:message|msg|reminder)\s+bhejo\b)",
     re.IGNORECASE,
 )
 _CAMPAIGN_ACTION_RE = re.compile(
@@ -94,6 +104,15 @@ def is_summary_query(text: str) -> bool:
     ):
         return True
     return False
+
+
+def is_full_list_query(text: str) -> bool:
+    raw = (text or "").strip()
+    if not raw or is_noise_text(raw) or _DRAFT_TERMS_BLOCK_RE.search(raw):
+        return False
+    if _SHOP_SPECIFIC_RE.search(raw):
+        return False
+    return bool(_FULL_LIST_RE.search(raw))
 
 
 def parse_overdue_query(text: str) -> dict[str, Any] | None:
@@ -170,6 +189,8 @@ def is_quick_owner_text(text: str) -> bool:
     if raw.startswith("/"):
         return True
     if is_summary_query(raw) or parse_overdue_query(raw) is not None:
+        return True
+    if is_full_list_query(raw):
         return True
     if parse_draft_overdue_query(raw) is not None:
         return True

@@ -13,6 +13,7 @@ from app.core.approval_gate import pending_campaigns, record_approval
 from app.core.audit import log_audit
 from app.core.intents import (
     is_campaign_selection_request,
+    is_full_list_query,
     is_greeting,
     is_noise_text,
     is_summary_query,
@@ -55,6 +56,16 @@ TERM_CHOICES = {
     "discount_2_3": {"type": "discount", "discount_pct": 2, "deadline_days": 3},
     "discount_2_7": {"type": "discount", "discount_pct": 2, "deadline_days": 7},
 }
+
+
+GREETING_REPLY = (
+    "Namaste! Kaise help karun? Outstanding, shop score ya campaign "
+    "ke liye pooch sakte hain."
+)
+USAGE_REPLY = (
+    "Commands: /link <shop>, /score <shop>, /template, /import, "
+    "/addshop, /debug_latency. Ya seedha sawal poochein."
+)
 
 
 def _parse_action(action: str) -> tuple[str, str] | None:
@@ -267,6 +278,20 @@ async def _reply_overdue_shops(
         )
     shops = _ordered_overdue_shops(res, mode)
     reply = format_overdue_shop_list(shops, limit=limit, mode=mode)
+    selected = shops[:limit] if limit is not None else shops
+    shop_ids = [str(s["shop_id"]) for s in selected if s.get("shop_id")]
+    if shop_ids:
+        await _save_owner_state(
+            bid,
+            chat_id,
+            {
+                "kind": "campaign_select",
+                "stage": "pending_selection",
+                "shop_ids": shop_ids,
+                "mode": mode,
+                "limit": limit,
+            },
+        )
     return await _reply_owner(
         mcp,
         bid,
@@ -511,6 +536,8 @@ async def handle_owner_message(
         )
 
     command, command_arg = normalize_command(text)
+    if inbound.action is None and command == "/start":
+        return _mark_fast(await _reply_owner(mcp, bid, chat_id, GREETING_REPLY))
     if inbound.action is None and command == "/debug_latency":
         if settings.env != "dev":
             reply = "Yeh command dev-only hai."
@@ -563,6 +590,8 @@ async def handle_owner_message(
                 mcp=mcp, bid=bid, chat_id=chat_id, sender_id=sender_id, arg=arg
             )
         )
+    if inbound.action is None and command:
+        return _mark_fast(await _reply_owner(mcp, bid, chat_id, USAGE_REPLY))
 
     action = _parse_action(inbound.action or "")
     if action is not None:
@@ -641,6 +670,9 @@ async def handle_owner_message(
     if is_summary_query(text):
         return await _reply_summary(mcp=mcp, bid=bid, chat_id=chat_id)
 
+    if is_full_list_query(text):
+        return await _reply_full_list(mcp=mcp, bid=bid, chat_id=chat_id)
+
     overdue_query = parse_overdue_query(text)
     if overdue_query is not None:
         return await _reply_overdue_shops(
@@ -677,7 +709,35 @@ async def handle_owner_message(
         )
 
     if is_campaign_selection_request(text):
+        state = await _load_owner_state(bid, chat_id)
+        pending_ids = (
+            [str(x) for x in (state.get("shop_ids") or [])]
+            if state is not None
+            and state.get("stage") in ("pending_selection", "choose_terms")
+            else []
+        )
+        if pending_ids:
+            await _save_owner_state(
+                bid,
+                chat_id,
+                {
+                    "kind": "campaign_draft",
+                    "stage": "choose_terms",
+                    "shop_ids": pending_ids,
+                    "terms": None,
+                    "source": "selection",
+                },
+            )
+            reply, actions = format_terms_prompt()
+            return await _reply_owner(
+                mcp, bid, chat_id, reply, actions=actions
+            )
         summary_res, summary_call = await _summary_tool_call(mcp)
+        if not summary_res.get("ok"):
+            reply = "Abhi data load nahi ho paya. Kripya thodi der baad dobara try karein."
+            return await _reply_owner(
+                mcp, bid, chat_id, reply, tool_calls=[summary_call]
+            )
         shops = list(summary_res.get("overdue_shops") or [])
         total_shops = len(shops)
         overdue_shops = len([s for s in shops if int(s.get("days_overdue") or 0) > 0])
@@ -698,15 +758,11 @@ async def handle_owner_message(
             chat_id,
             reply,
             actions=actions,
-            tool_calls=[summary_call] if summary_res.get("ok") else [],
+            tool_calls=[summary_call],
         )
 
     if is_greeting(text):
-        reply = (
-            "Namaste! Kaise help karun? Outstanding, shop score ya campaign "
-            "ke liye pooch sakte hain."
-        )
-        return await _reply_owner(mcp, bid, chat_id, reply)
+        return await _reply_owner(mcp, bid, chat_id, GREETING_REPLY)
 
     result = await run_owner_loop(
         llm=llm,

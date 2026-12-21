@@ -16,6 +16,7 @@ from app.config import get_settings
 from app.core.customer_handler import handle_customer_message
 from app.core.intents import (
     is_campaign_selection_request,
+    is_full_list_query,
     is_greeting,
     is_noise_text,
     is_summary_query,
@@ -29,7 +30,7 @@ from app.models import TelegramUpdate
 from app.models.base import utcnow
 from app.models.business import new_id
 from app.models.db import session_scope
-from app.obs.logging import log_event
+from app.obs.logging import log_event, log_warning
 from app.obs.timing import record_owner_turn, turn_timing
 
 router = APIRouter()
@@ -62,7 +63,10 @@ class _AckMCP:
             and not args.get("edit_message_id")
         ):
             args = {**args, "edit_message_id": self._message_id}
-            self._edited = True
+            result = await self._inner.call(server, tool, args)
+            if isinstance(result, dict) and result.get("ok", True):
+                self._edited = True
+            return result
         return await self._inner.call(server, tool, args)
 
 
@@ -127,7 +131,12 @@ def _needs_ack(role: str, inbound: InboundMessage) -> bool:
     text = (inbound.text or "").strip()
     if not text or text.startswith("/") or is_noise_text(text):
         return False
-    if is_greeting(text) or is_summary_query(text) or parse_overdue_query(text) is not None:
+    if (
+        is_greeting(text)
+        or is_summary_query(text)
+        or is_full_list_query(text)
+        or parse_overdue_query(text) is not None
+    ):
         return False
     if is_campaign_selection_request(text):
         return False
@@ -191,24 +200,15 @@ async def _process_batch(role: str, inbound: InboundMessage, callback_ids: list[
 
         started = time.perf_counter()
         result: Any = None
-        with turn_timing() as timing:
-            if _shared_mcp is not None:
-                mcp_for_turn = (
-                    _AckMCP(_shared_mcp, str(ack_message_id))
-                    if ack_message_id
-                    else _shared_mcp
-                )
-                result = await _process_with_mcp(
-                    role=role,
-                    inbound=inbound,
-                    adapter=adapter,
-                    settings=settings,
-                    mcp=mcp_for_turn,
-                )
-            else:
-                async with MCPClient(settings.business_id) as mcp:
+        timing = None
+        mcp_for_turn: Any = None
+        try:
+            with turn_timing() as timing:
+                if _shared_mcp is not None:
                     mcp_for_turn = (
-                        _AckMCP(mcp, str(ack_message_id)) if ack_message_id else mcp
+                        _AckMCP(_shared_mcp, str(ack_message_id))
+                        if ack_message_id
+                        else _shared_mcp
                     )
                     result = await _process_with_mcp(
                         role=role,
@@ -217,6 +217,44 @@ async def _process_batch(role: str, inbound: InboundMessage, callback_ids: list[
                         settings=settings,
                         mcp=mcp_for_turn,
                     )
+                else:
+                    async with MCPClient(settings.business_id) as mcp:
+                        mcp_for_turn = (
+                            _AckMCP(mcp, str(ack_message_id)) if ack_message_id else mcp
+                        )
+                        result = await _process_with_mcp(
+                            role=role,
+                            inbound=inbound,
+                            adapter=adapter,
+                            settings=settings,
+                            mcp=mcp_for_turn,
+                        )
+        except Exception as exc:  # noqa: BLE001
+            log_warning(
+                "telegram_batch_failed",
+                role=role,
+                chat_id=inbound.chat_id,
+                error_class=type(exc).__name__,
+                error_message=str(exc)[:500],
+            )
+            result = {"ok": False, "error": type(exc).__name__, "used_fast_path": False}
+            if (
+                ack_message_id
+                and getattr(adapter, "supports_edit", False)
+                and not getattr(mcp_for_turn, "_edited", False)
+            ):
+                try:
+                    await adapter.send(
+                        OutboundMessage(
+                            channel=channel,
+                            chat_id=str(inbound.chat_id),
+                            kind="text",
+                            text="Kuch galat ho gaya. Kripya dobara try karein.",
+                            edit_message_id=str(ack_message_id),
+                        )
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
         if role == "owner":
             result_dict = result if isinstance(result, dict) else {}
             raw = inbound.raw or {}
@@ -225,9 +263,9 @@ async def _process_batch(role: str, inbound: InboundMessage, callback_ids: list[
                 chat_id=inbound.chat_id,
                 tool_calls=len(result_dict.get("tool_calls") or []),
                 used_fast_path=bool(result_dict.get("used_fast_path", True)),
-                mcp_ms=timing.mcp_ms,
-                llm_ms=timing.llm_ms,
-                db_ms=timing.db_ms,
+                mcp_ms=timing.mcp_ms if timing else 0.0,
+                llm_ms=timing.llm_ms if timing else 0.0,
+                db_ms=timing.db_ms if timing else 0.0,
                 turn_ms=(time.perf_counter() - started) * 1000,
             )
     finally:

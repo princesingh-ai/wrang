@@ -79,6 +79,7 @@ class SarvamClient:
                 duration_ms=duration_ms,
                 success=False,
                 error_class=type(exc).__name__,
+                error_message=str(exc)[:500],
             )
             raise
         duration_ms = round((time.perf_counter() - started) * 1000, 2)

@@ -1,6 +1,7 @@
 """Bounded owner orchestrator loop: max 4 MCP tool calls, P5 fallback on double bad JSON."""
 
 import json
+import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -16,6 +17,7 @@ from app.llm.prompts import (
 from app.llm.sarvam import parse_json
 from app.mcp_client import ALLOWED_TOOLS, TOOL_CATALOG
 from app.models.base import utcnow
+from app.obs.logging import log_warning
 
 IST = timezone(timedelta(hours=5, minutes=30))
 MAX_TOOL_CALLS = 4
@@ -93,6 +95,14 @@ async def run_owner_loop(
                 prompt_version=P1_PROMPT_VERSION,
             )
         except Exception as exc:  # noqa: BLE001
+            log_warning(
+                "llm_call_failed",
+                prompt="P1",
+                prompt_version=P1_PROMPT_VERSION,
+                error_class=type(exc).__name__,
+                error_message=str(exc)[:500],
+                traceback=traceback.format_exc(),
+            )
             return LoopResult(
                 message="Abhi data load nahi ho paya. Kripya thodi der baad dobara try karein.",
                 tool_calls=tool_calls,
@@ -198,6 +208,14 @@ async def run_p5_fallback(
             messages, temperature=0.0, max_tokens=512, prompt_version=P5_PROMPT_VERSION
         )
     except Exception as exc:  # noqa: BLE001
+        log_warning(
+            "llm_call_failed",
+            prompt="P5",
+            prompt_version=P5_PROMPT_VERSION,
+            error_class=type(exc).__name__,
+            error_message=str(exc)[:500],
+            traceback=traceback.format_exc(),
+        )
         meta.append(
             {
                 "prompt": "P5",
