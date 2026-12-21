@@ -1,9 +1,11 @@
 """MCP client for Wrang tool servers. Core code talks to tools only through this."""
 
+import asyncio
 import json
 import os
 import sys
 import time
+import traceback
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
@@ -12,11 +14,25 @@ from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from app.config import get_settings
-from app.obs.logging import log_event
+from app.obs.logging import log_event, log_warning
 from app.obs.metrics import record_tool_call
 from app.obs.timing import add_mcp_ms
 
 ROOT = Path(__file__).resolve().parent.parent
+_last_mcp_error: dict[str, Any] | None = None
+
+
+def last_mcp_error() -> dict[str, Any] | None:
+    """Most recent failed MCP tool call (for /health diagnostics)."""
+    return dict(_last_mcp_error) if _last_mcp_error else None
+
+
+def _args_summary(args: dict[str, Any]) -> str:
+    try:
+        text = json.dumps(args, ensure_ascii=False, default=str)
+    except Exception:  # noqa: BLE001
+        text = str(args)
+    return text[:300]
 
 SERVERS: dict[str, str] = {
     "ledger": "mcp_servers.ledger.server",
@@ -98,6 +114,14 @@ class MCPClient:
         self.extra_env = extra_env or {}
         self._stack: AsyncExitStack | None = None
         self._sessions: dict[str, ClientSession] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def _lock(self, server: str) -> asyncio.Lock:
+        lock = self._locks.get(server)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[server] = lock
+        return lock
 
     async def __aenter__(self) -> "MCPClient":
         return self
@@ -115,13 +139,15 @@ class MCPClient:
         """Open stdio sessions in the owner task so they can be closed from it."""
         for server in SERVERS:
             try:
-                await self._session(server)
+                async with self._lock(server):
+                    await self._session(server)
             except Exception as exc:  # noqa: BLE001
                 log_event(
                     "mcp_warm_failed",
                     server=server,
                     business_id=self.business_id,
                     error_class=type(exc).__name__,
+                    error_message=str(exc)[:500],
                 )
 
     async def _session(self, server: str) -> ClientSession:
@@ -173,31 +199,62 @@ class MCPClient:
         return session
 
     async def call(self, server: str, tool: str, args: dict | None = None) -> dict:
+        global _last_mcp_error
         args = args or {}
         started = time.perf_counter()
         error_class = None
+        error_message = None
+        tb = None
         if tool not in ALLOWED_TOOLS.get(server, set()):
             result: dict = {"ok": False, "error": f"unknown tool {server}.{tool}"}
+            error_message = result["error"]
         else:
             try:
-                session = await self._session(server)
-                result = _extract_result(await session.call_tool(tool, args))
+                async with self._lock(server):
+                    session = await self._session(server)
+                    try:
+                        result = _extract_result(await session.call_tool(tool, args))
+                    except Exception:
+                        # Drop the dead session so the next call reconnects cleanly.
+                        self._sessions.pop(server, None)
+                        raise
+                if not result.get("ok"):
+                    error_class = error_class or "ToolError"
+                    error_message = str(result.get("error") or "tool returned ok=false")
             except Exception as exc:  # noqa: BLE001
                 error_class = type(exc).__name__
+                error_message = str(exc)[:500]
+                tb = traceback.format_exc()
                 result = {"ok": False, "error": f"tool call failed: {exc}"}
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         add_mcp_ms(duration_ms)
-        record_tool_call(tool, bool(result.get("ok")))
-        log_event(
-            "mcp_tool_call",
-            tool=tool,
-            business_id=self.business_id,
-            shop_id=args.get("shop_id"),
-            campaign_id=args.get("campaign_id"),
-            duration_ms=duration_ms,
-            success=bool(result.get("ok")),
-            error_class=error_class,
-        )
+        ok = bool(result.get("ok"))
+        record_tool_call(tool, ok)
+        fields: dict[str, Any] = {
+            "server": server,
+            "tool": tool,
+            "business_id": self.business_id,
+            "args_summary": _args_summary(args),
+            "shop_id": args.get("shop_id"),
+            "campaign_id": args.get("campaign_id"),
+            "duration_ms": duration_ms,
+            "success": ok,
+            "error_class": error_class,
+            "error_message": error_message,
+            "traceback": tb,
+        }
+        if ok:
+            log_event("mcp_tool_call", **fields)
+        else:
+            _last_mcp_error = {
+                "server": server,
+                "tool": tool,
+                "args_summary": fields["args_summary"],
+                "error_class": error_class,
+                "error_message": error_message,
+                "at_epoch": time.time(),
+            }
+            log_warning("mcp_tool_call", **fields)
         return result
 
 

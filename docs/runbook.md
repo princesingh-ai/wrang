@@ -302,12 +302,17 @@ retried. Keep the app process stable during chat testing.
 
 ### Owner bot latency, telemetry and campaign UX
 
-Deterministic fast paths answer greetings, summaries (`summary`, `overview`,
-`kitne pending`, `kitne payments baki`), overdue lists (`5 overdue`, `top 5 by amount`),
-inline callbacks/approvals, and commands (`/score`, `/link`, `/import`, `/template`,
-`/addshop`) without calling the LLM. LLM calls (P1/P5 and non-draft prompts) use lowered
-`max_tokens`; set `SARVAM_REASONING_EFFORT` only if the Sarvam model supports it. MCP stdio
-sessions are opened once in the app lifespan and reused across turns.
+Deterministic fast paths answer greetings (`Hi`, `/start`), summaries (`summary`,
+`overview`, `kitne pending`, `kitne payments baki`), full lists (`Kis kis ke baki hai?`,
+`Full list`), overdue lists (`5 overdue`, `top 5 by amount`), inline
+callbacks/approvals, and commands (`/score`, `/link`, `/import`, `/template`,
+`/addshop`) without calling the LLM. Unknown slash commands return usage help instead of
+a data-load error. LLM calls (P1/P5 and non-draft prompts) use lowered `max_tokens`; set
+`SARVAM_REASONING_EFFORT` only if the Sarvam model supports it. MCP stdio sessions are
+opened once in the app lifespan and reused across turns; calls to a shared server are
+serialized with a per-server lock, and a failed session is dropped so the next call
+reconnects. Failed MCP tool calls log `mcp_tool_call` with `error_class`, `error_message`,
+`args_summary` and a traceback for unexpected errors; `/health` exposes `mcp_last_error`.
 
 Every owner turn logs `owner_turn_timing` with `mcp_ms`, `llm_ms`, `db_ms`, `turn_ms`,
 `tool_calls`, `used_fast_path`, `update_id` and `chat_id`. In `ENV=dev`, send
@@ -324,7 +329,11 @@ with the final reply. Owner cards are deterministic (not LLM prose):
 - Selection/terms clarifications use inline buttons (`[Top 5 overdue] [All N]
   [Overdue N] [Cancel]`, then `[Plain request] [2% / 3 din] [2% / 7 din] [Custom]`).
   Pending campaign selection, custom-terms and draft state is persisted per chat in
-  `interactions` so follow-up turns continue the same campaign flow.
+  `interactions` so follow-up turns continue the same campaign flow: after an overdue
+  list, phrases like `Send them payment request` / `Bhejo message inhe` / `Inn sabh se
+  paise mangu` reuse the listed shops and show the terms buttons.
+- The full list is labelled `All pending invoices` and splits `Overdue (N)` from
+  `Due today / upcoming (M)` so 0-day items are never called overdue.
 - Ordering is deterministic everywhere: default `days_overdue DESC`, then `amount DESC`,
   then `shop_name`; `top N by amount` uses `amount DESC`. Lists display the ordering used,
   and the summary top 5 matches a `draft 5 overdue` draft.

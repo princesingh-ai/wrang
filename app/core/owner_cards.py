@@ -71,15 +71,30 @@ def format_overdue_shop_list(
 
 def format_overdue_invoice_list(outstanding: dict[str, Any]) -> str:
     items = outstanding.get("items") or []
-    lines = ["Full overdue list — order: days overdue desc, amount desc, shop name"]
+    lines = ["All pending invoices — order: days overdue desc, amount desc, shop name"]
     if not items:
-        lines.append("Koi overdue invoice nahi hai.")
+        lines.append("Koi pending invoice nahi hai.")
         return "\n".join(lines)
-    for idx, item in enumerate(items, start=1):
-        lines.append(
-            f"{idx}. {item.get('invoice_no', '')} — {item.get('shop_name', '')} — "
-            f"{format_inr(item.get('amount', 0))} — {int(item.get('days_overdue') or 0)}d"
-        )
+    overdue = [item for item in items if int(item.get("days_overdue") or 0) > 0]
+    upcoming = [item for item in items if int(item.get("days_overdue") or 0) <= 0]
+    idx = 1
+    if overdue:
+        lines.append(f"Overdue ({len(overdue)})")
+        for item in overdue:
+            lines.append(
+                f"{idx}. {item.get('invoice_no', '')} — {item.get('shop_name', '')} — "
+                f"{format_inr(item.get('amount', 0))} — "
+                f"{int(item.get('days_overdue') or 0)}d overdue"
+            )
+            idx += 1
+    if upcoming:
+        lines.append(f"Due today / upcoming ({len(upcoming)})")
+        for item in upcoming:
+            lines.append(
+                f"{idx}. {item.get('invoice_no', '')} — {item.get('shop_name', '')} — "
+                f"{format_inr(item.get('amount', 0))} — due today"
+            )
+            idx += 1
     return "\n".join(lines)
 
 

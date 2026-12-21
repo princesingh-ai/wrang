@@ -1,5 +1,7 @@
+import asyncio
 import re
 from datetime import timedelta
+from types import SimpleNamespace
 
 from sqlalchemy import select
 
@@ -9,6 +11,7 @@ from app.config import Settings
 from app.core.approval_gate import record_approval
 from app.core.owner_cards import (
     format_draft_card,
+    format_overdue_invoice_list,
     format_preapproval_warning,
     format_selection_prompt,
     format_send_result,
@@ -21,6 +24,7 @@ from app.core.telegram_queue import (
     reset_telegram_queue,
     wait_telegram_idle,
 )
+from app.mcp_client import MCPClient
 from app.models import Campaign, CampaignTarget, Shop
 from app.models.base import utcnow
 from app.models.db import session_scope
@@ -721,3 +725,249 @@ async def test_immediate_ack_is_edited_in_place_for_slow_owner_turn(monkeypatch)
     assert outbound["edit_message_id"] == "ack-42"
     assert outbound["text"] == "Final answer"
     assert adapter.closed is True
+
+
+async def test_owner_start_and_unknown_command_skip_data_tools(db_env):
+    mcp = RecordingMCP()
+    res = await handle_owner_message(mcp=mcp, llm=NoLLM(), inbound=_owner("/start"))
+    assert res["ok"] is True and res["used_fast_path"] is True
+    assert "Namaste" in res["reply"]
+    assert "data load" not in res["reply"].lower()
+    assert [tool for _, tool, _ in mcp.calls] == ["send_outbound"]
+
+    mcp.calls.clear()
+    unknown = await handle_owner_message(
+        mcp=mcp, llm=NoLLM(), inbound=_owner("/not_a_command")
+    )
+    assert unknown["ok"] is True and unknown["used_fast_path"] is True
+    assert "/link" in unknown["reply"]
+    assert "data load" not in unknown["reply"].lower()
+    assert [tool for _, tool, _ in mcp.calls] == ["send_outbound"]
+
+
+def test_full_list_labels_zero_day_items_as_upcoming():
+    text = format_overdue_invoice_list(
+        {
+            "items": [
+                {
+                    "invoice_no": "INV-2026-001",
+                    "shop_name": "Sood Enterprises",
+                    "amount": 20000,
+                    "days_overdue": 73,
+                },
+                {
+                    "invoice_no": "SMP-001",
+                    "shop_name": "Sharma Traders",
+                    "amount": 15000,
+                    "days_overdue": 0,
+                },
+            ]
+        }
+    )
+    lines = text.splitlines()
+    assert lines[0].startswith("All pending invoices")
+    overdue_idx = lines.index("Overdue (1)")
+    upcoming_idx = lines.index("Due today / upcoming (1)")
+    assert overdue_idx < upcoming_idx
+    assert any(
+        "SMP-001" in line and "due today" in line for line in lines[upcoming_idx:]
+    )
+    assert not any("SMP-001" in line and "overdue" in line for line in lines)
+
+
+async def test_kis_kis_ke_baki_hai_returns_only_full_list(db_env):
+    sends: list[dict] = []
+
+    async def handler(server, tool, args):
+        if server == "ledger" and tool == "get_outstanding":
+            return {
+                "ok": True,
+                "items": [
+                    {
+                        "invoice_no": "INV-2026-001",
+                        "shop_name": "Sood Enterprises",
+                        "amount": 20000,
+                        "days_overdue": 73,
+                    },
+                    {
+                        "invoice_no": "SMP-001",
+                        "shop_name": "Sharma Traders",
+                        "amount": 15000,
+                        "days_overdue": 0,
+                    },
+                ],
+            }
+        if server == "messaging" and tool == "send_outbound":
+            sends.append(args)
+            return {"ok": True}
+        return {"ok": True}
+
+    res = await handle_owner_message(
+        mcp=RecordingMCP(handler),
+        llm=NoLLM(),
+        inbound=_owner("Kis kis ke baki hai?"),
+    )
+    assert res["ok"] is True and res["used_fast_path"] is True
+    assert len(sends) == 1
+    reply = sends[0]["text"]
+    assert "data load nahi" not in reply.lower()
+    assert reply.startswith("All pending invoices")
+    assert "Overdue (1)" in reply and "Due today / upcoming (1)" in reply
+
+
+async def test_overdue_selection_continues_to_terms_and_draft(db_env):
+    shops = [
+        {
+            "shop_id": "sh_sood",
+            "name": "Sood Enterprises",
+            "outstanding": 20000,
+            "days_overdue": 73,
+            "invoice_count": 1,
+        },
+        {
+            "shop_id": "sh_mehra",
+            "name": "Mehra Store",
+            "outstanding": 12000,
+            "days_overdue": 65,
+            "invoice_count": 1,
+        },
+    ]
+
+    async def handler(server, tool, args):
+        if server == "ledger" and tool == "get_business_summary":
+            return {
+                "ok": True,
+                "total_outstanding": 32000,
+                "count": 2,
+                "shop_count": 2,
+                "buckets": {"0-15": 0, "16-30": 0, "31-60": 0, "60+": 32000},
+                "top_overdue_shops": shops,
+                "overdue_shops": shops,
+                "recovered_this_week": 0,
+            }
+        if server == "campaigns" and tool == "draft_campaign":
+            return {
+                "ok": True,
+                "campaign_id": "cmp_terms",
+                "terms": args["terms"],
+                "drafts": [
+                    {
+                        "name": "Sood Enterprises",
+                        "label": "Risky",
+                        "days_overdue": 73,
+                        "linked": False,
+                        "math": {"original": 20000, "discount": 0, "payable": 20000},
+                    }
+                ],
+            }
+        return {"ok": True}
+
+    mcp = RecordingMCP(handler)
+    listed = await handle_owner_message(
+        mcp=mcp, llm=NoLLM(), inbound=_owner("Overdue")
+    )
+    assert listed["reply"].startswith("Top 5 overdue")
+    assert listed["used_fast_path"] is True
+
+    terms = await handle_owner_message(
+        mcp=mcp, llm=NoLLM(), inbound=_owner("Send them payment request")
+    )
+    assert terms["used_fast_path"] is True
+    assert "data load" not in terms["reply"].lower()
+    assert [a["label"] for a in terms["actions"]] == [
+        "Plain request",
+        "2% / 3 din",
+        "2% / 7 din",
+        "Custom",
+    ]
+    assert not any(tool == "draft_campaign" for _, tool, _ in mcp.calls)
+
+    drafted = await handle_owner_message(
+        mcp=mcp,
+        llm=NoLLM(),
+        inbound=_owner("", action="action:campaign_terms:plain"),
+    )
+    assert drafted["used_fast_path"] is True
+    assert "Campaign draft" in drafted["reply"]
+    assert [a["label"] for a in drafted["actions"]] == [
+        "Approve",
+        "Edit terms",
+        "Cancel",
+    ]
+    draft_calls = [args for _, tool, args in mcp.calls if tool == "draft_campaign"]
+    assert draft_calls[-1]["shop_ids"] == ["sh_sood", "sh_mehra"]
+    assert draft_calls[-1]["terms"] == {
+        "type": "plain",
+        "discount_pct": 0,
+        "deadline_days": 7,
+    }
+
+
+async def test_mcp_client_serializes_concurrent_calls_on_one_session(db_env):
+    client = MCPClient("biz_demo")
+    active = 0
+    max_active = 0
+    calls: list[tuple[str, dict]] = []
+
+    class FakeSession:
+        async def call_tool(self, tool, args):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.02)
+            active -= 1
+            calls.append((tool, args))
+            return SimpleNamespace(structured_content={"ok": True, "tool": tool})
+
+    client._sessions["ledger"] = FakeSession()
+    results = await asyncio.gather(
+        client.call("ledger", "get_business_summary", {}),
+        client.call("ledger", "get_outstanding", {"limit": 5}),
+        client.call("ledger", "get_outstanding", {"limit": 1}),
+    )
+    assert all(r["ok"] for r in results)
+    assert max_active == 1
+    assert [tool for tool, _ in calls] == [
+        "get_business_summary",
+        "get_outstanding",
+        "get_outstanding",
+    ]
+
+
+async def test_mcp_client_logs_failure_details_and_tracks_last_error(
+    db_env, caplog, monkeypatch
+):
+    from app import mcp_client as mcp_module
+
+    monkeypatch.setattr(mcp_module, "_last_mcp_error", None)
+    client = MCPClient("biz_demo")
+
+    class FailingSession:
+        async def call_tool(self, tool, args):
+            raise RuntimeError("stdio pipe closed")
+
+    client._sessions["ledger"] = FailingSession()
+    with caplog.at_level("WARNING", logger="wrang.events"):
+        res = await client.call("ledger", "get_outstanding", {"limit": 5})
+    assert res["ok"] is False
+    assert "stdio pipe closed" in res["error"]
+    assert "ledger" not in client._sessions
+    events = [
+        record.event_data
+        for record in caplog.records
+        if getattr(record, "event_data", None)
+        and record.event_data.get("event") == "mcp_tool_call"
+    ]
+    assert events
+    fields = events[-1]["fields"]
+    assert fields["server"] == "ledger"
+    assert fields["tool"] == "get_outstanding"
+    assert fields["error_class"] == "RuntimeError"
+    assert "stdio pipe closed" in fields["error_message"]
+    assert '"limit": 5' in fields["args_summary"]
+    assert "RuntimeError" in fields["traceback"]
+    last = mcp_module.last_mcp_error()
+    assert last is not None
+    assert last["tool"] == "get_outstanding"
+    assert last["error_class"] == "RuntimeError"
+    assert "stdio pipe closed" in last["error_message"]

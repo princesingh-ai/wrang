@@ -17,7 +17,7 @@ from app.channels.telegram_adapter import fetch_bot_identity
 from app.config import get_settings
 from app.core.router import log_owner_shop_overlaps
 from app.core.scheduler import create_scheduler
-from app.mcp_client import MCPClient
+from app.mcp_client import MCPClient, last_mcp_error
 from app.models import Campaign, PaymentClaim, ProcessedWebhookEvent
 from app.models.base import utcnow
 from app.models.db import session_scope
@@ -145,6 +145,7 @@ async def health() -> JSONResponse:
     payload: dict[str, object] = {
         "db": db,
         "sarvam": sarvam_state(),
+        "mcp_last_error": last_mcp_error(),
         "razorpay_webhook_seen_last_hour": seen,
         "business_id": settings.business_id,
     }
